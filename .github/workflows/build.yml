@@ -20,26 +20,261 @@ jobs:
             unzip -o MotoHUD-Rokid.zip
           fi
 
-      - name: Cau hinh xuat hinh Raw Black va SurfaceView RGB565 tren kinh
+      - name: Xoa vien Focus Highlight tren kinh va sua loi ban do luoi duong
         run: |
           python3 - << 'PYEOF'
-          import re
-          p = "glasses/src/main/java/com/motohud/glasses/HudView.kt"
-          txt = open(p, encoding="utf-8").read()
-          pattern = r"override fun onDraw\(canvas: Canvas\)\s*\{.*?if \(w <= 0f \|\| h <= 0f\) return"
-          repl = (
-              "override fun onDraw(canvas: Canvas) {\n"
-              "        drawOntoCanvas(canvas, width.toFloat(), height.toFloat())\n"
-              "    }\n\n"
-              "    fun drawOntoCanvas(canvas: Canvas, w: Float, h: Float) {\n"
-              "        canvas.drawColor(Color.BLACK)\n"
-              "        if (state.standby) return\n"
-              "        if (w <= 0f || h <= 0f) return"
+          # 1. Cap nhat HudView.kt: Nen den trong suot + tang do net luoi duong phu
+          p_hv = "glasses/src/main/java/com/motohud/glasses/HudView.kt"
+          hv = open(p_hv, encoding="utf-8").read()
+          hv = hv.replace("canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)", "canvas.drawColor(Color.BLACK)")
+          hv = hv.replace("#7800D94B", "#BD00E655")
+          hv = hv.replace("#B51AFF6E", "#E633FF7A")
+          hv = hv.replace("roadNetPaint.strokeWidth = 2.0f * s", "roadNetPaint.strokeWidth = 2.3f * s")
+          open(p_hv, "w", encoding="utf-8").write(hv)
+
+          # 2. Cap nhat BtServer.kt: Luu dem luoi duong vao bo nho kinh de khong mat khi mo lai app
+          p_bs = "glasses/src/main/java/com/motohud/glasses/BtServer.kt"
+          bs = open(p_bs, encoding="utf-8").read()
+          bs = bs.replace(
+              "if (!running.compareAndSet(false, true)) return",
+              "if (!running.compareAndSet(false, true)) return\n"
+              "        try {\n"
+              "            val f = java.io.File(context.filesDir, \"last_map.json\")\n"
+              "            if (f.exists()) parseMessage(f.readText())\n"
+              "        } catch (_: Exception) {}"
           )
-          new_txt, n = re.subn(pattern, repl, txt, count=1, flags=re.DOTALL)
-          assert n == 1, "HudView pattern mismatch"
-          open(p, "w", encoding="utf-8").write(new_txt)
+          bs = bs.replace(
+              "parseMessage(line)",
+              "if (line.contains(\"\\\"type\\\":\\\"map\\\"\")) {\n"
+              "                    try { java.io.File(context.filesDir, \"last_map.json\").writeText(line) } catch (_: Exception) {}\n"
+              "                }\n"
+              "                parseMessage(line)",
+              1
+          )
+          open(p_bs, "w", encoding="utf-8").write(bs)
+
+          # 3. Cap nhat StreetNetworkFetcher.kt: Truy van chi muc B-tree nhanh gap 10 lan
+          p_sn = "phone/src/main/java/com/motohud/phone/StreetNetworkFetcher.kt"
+          sn = open(p_sn, encoding="utf-8").read()
+          sn = sn.replace(
+              "\"https://overpass.private.coffee/api/interpreter\",",
+              "\"https://lz4.overpass-api.de/api/interpreter\",\n        \"https://overpass.private.coffee/api/interpreter\","
+          )
+          old_q = 'val query = """[out:json][timeout:6];way["highway"~"^(trunk|primary|secondary|tertiary|unclassified|residential|living_street|service|trunk_link|primary_link|secondary_link|tertiary_link)$"](around:$radiusMeters,$latStr,$lngStr);out geom;"""'
+          new_q = 'val query = """[out:json][timeout:10];way["highway"](around:$radiusMeters,$latStr,$lngStr);out geom;"""'
+          assert old_q in sn, "Query mismatch"
+          sn = sn.replace(old_q, new_q)
+          sn = sn.replace("connectTimeout = 4500", "connectTimeout = 7000")
+          sn = sn.replace("readTimeout = 6000", "readTimeout = 10000")
+          sn = sn.replace(
+              "val hw = tags?.optString(\"highway\", \"\").orEmpty()",
+              "val hw = tags?.optString(\"highway\", \"\").orEmpty()\n"
+              "            if (hw in setOf(\"footway\", \"pedestrian\", \"steps\", \"path\", \"cycleway\", \"corridor\", \"bridleway\", \"proposed\", \"construction\", \"platform\")) continue"
+          )
+          open(p_sn, "w", encoding="utf-8").write(sn)
+
+          # 4. Cap nhat HudService.kt: Tu dong dong bo lai luoi duong moi 8 giay sang kinh
+          p_hs = "phone/src/main/java/com/motohud/phone/HudService.kt"
+          hs = open(p_hs, encoding="utf-8").read()
+          old_conn = """            if (connected) {
+                if (cachedRoads.isNotEmpty()) sendRoadNetworkToGlasses(cachedRoads)
+                currentRoute?.let { sendRoutePointsToGlasses(it.points, forceWake = false) }
+                activeGmaps?.let { pushGmapsFrameToGlasses(it, forceWake = true) }
+            }"""
+          new_conn = """            if (connected) {
+                mainHandler.postDelayed({
+                    if (cachedRoads.isNotEmpty()) {
+                        sendRoadNetworkToGlasses(cachedRoads)
+                    } else {
+                        lastLocation?.let { maybeRefreshNearbyRoads(it.latitude, it.longitude, force = true) }
+                    }
+                    currentRoute?.let { sendRoutePointsToGlasses(it.points, forceWake = false) }
+                    activeGmaps?.let { pushGmapsFrameToGlasses(it, forceWake = true) }
+                }, 350L)
+            }"""
+          assert old_conn in hs, "HudService conn block mismatch"
+          hs = hs.replace(old_conn, new_conn)
+          hs = hs.replace(
+              'updateNotification("$finalInst (${distToStep.toInt()}m) • $etaStr")',
+              'updateNotification("$finalInst (${distToStep.toInt()}m) • $etaStr")\n'
+              '        if (cachedRoads.isEmpty()) {\n'
+              '            maybeRefreshNearbyRoads(loc.latitude, loc.longitude)\n'
+              '        } else if ((System.currentTimeMillis() / 1000L) % 8L == 0L) {\n'
+              '            sendRoadNetworkToGlasses(cachedRoads)\n'
+              '        }'
+          )
+          hs = hs.replace(
+              'updateNotification("[GMaps] ${gm.instruction} (${gm.stepDistanceM.toInt()}m) • ${gm.etaText}")',
+              'updateNotification("[GMaps] ${gm.instruction} (${gm.stepDistanceM.toInt()}m) • ${gm.etaText}")\n'
+              '        if (cachedRoads.isEmpty() && (lat != 0.0 || lng != 0.0)) {\n'
+              '            maybeRefreshNearbyRoads(lat, lng)\n'
+              '        } else if (cachedRoads.isNotEmpty() && (System.currentTimeMillis() / 1000L) % 8L == 0L) {\n'
+              '            sendRoadNetworkToGlasses(cachedRoads)\n'
+              '        }'
+          )
+          open(p_hs, "w", encoding="utf-8").write(hs)
           PYEOF
+
+          cat << 'EOF' > phone/src/main/java/com/motohud/phone/BtClient.kt
+          package com.motohud.phone
+
+          import android.annotation.SuppressLint
+          import android.bluetooth.BluetoothAdapter
+          import android.bluetooth.BluetoothManager
+          import android.bluetooth.BluetoothSocket
+          import android.content.Context
+          import org.json.JSONObject
+          import java.io.OutputStream
+          import java.util.UUID
+          import java.util.concurrent.atomic.AtomicInteger
+
+          class BtClient(
+              private val context: Context,
+              private val onConnectionChanged: (Boolean, String) -> Unit
+          ) {
+              companion object {
+                  val SPP_UUID: UUID = UUID.fromString("8d6a3c10-5b4e-4b3b-9e77-1a2b3c4d5e6f")
+              }
+
+              private val generation = AtomicInteger(0)
+              private var worker: Thread? = null
+              @Volatile
+              private var connectingSocket: BluetoothSocket? = null
+              @Volatile
+              private var socket: BluetoothSocket? = null
+              @Volatile
+              private var outStream: OutputStream? = null
+              private val writeLock = Any()
+
+              @Volatile
+              var isConnected: Boolean = false
+                  private set
+
+              @Volatile
+              private var currentMac: String = ""
+
+              @Synchronized
+              fun start(macAddress: String) {
+                  if (macAddress.isBlank()) {
+                      stop()
+                      onConnectionChanged(false, "Chưa chọn kính Bluetooth")
+                      return
+                  }
+                  if (isConnected && currentMac == macAddress && socket?.isConnected == true) {
+                      return
+                  }
+                  currentMac = macAddress
+                  val myGen = generation.incrementAndGet()
+                  closeAllSockets()
+                  worker?.interrupt()
+                  worker = Thread({ connectLoop(macAddress, myGen) }, "MotoHudBtClient-$myGen").apply {
+                      isDaemon = true
+                      start()
+                  }
+              }
+
+              @Synchronized
+              fun stop() {
+                  generation.incrementAndGet()
+                  currentMac = ""
+                  closeAllSockets()
+                  worker?.interrupt()
+                  worker = null
+                  isConnected = false
+                  onConnectionChanged(false, "Đã ngắt kết nối kính")
+              }
+
+              fun send(json: JSONObject): Boolean {
+                  val stream = outStream ?: return false
+                  return synchronized(writeLock) {
+                      try {
+                          stream.write((json.toString() + "\n").toByteArray(Charsets.UTF_8))
+                          stream.flush()
+                          true
+                      } catch (_: Exception) {
+                          closeActiveSocket()
+                          false
+                      }
+                  }
+              }
+
+              @SuppressLint("MissingPermission")
+              private fun connectLoop(mac: String, myGen: Int) {
+                  val manager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+                  val adapter: BluetoothAdapter? = manager?.adapter
+                  if (adapter == null) {
+                      if (generation.get() == myGen) onConnectionChanged(false, "Máy không hỗ trợ Bluetooth")
+                      return
+                  }
+
+                  while (generation.get() == myGen) {
+                      var sock: BluetoothSocket? = null
+                      try {
+                          if (!adapter.isEnabled) {
+                              if (generation.get() == myGen) onConnectionChanged(false, "Hãy bật Bluetooth trên điện thoại")
+                              Thread.sleep(2000)
+                              continue
+                          }
+
+                          if (generation.get() == myGen) onConnectionChanged(false, "Đang kết nối tới kính...")
+                          val device = adapter.getRemoteDevice(mac)
+                          sock = try {
+                              device.createInsecureRfcommSocketToServiceRecord(SPP_UUID)
+                          } catch (_: Exception) {
+                              device.createRfcommSocketToServiceRecord(SPP_UUID)
+                          }
+                          connectingSocket = sock
+
+                          try {
+                              adapter.cancelDiscovery()
+                          } catch (_: Exception) {
+                          }
+
+                          sock.connect()
+                          if (generation.get() != myGen) {
+                              try { sock.close() } catch (_: Exception) {}
+                              return
+                          }
+                          connectingSocket = null
+                          socket = sock
+                          outStream = sock.outputStream
+                          isConnected = true
+                          onConnectionChanged(true, "Đã kết nối: ${device.name ?: mac}")
+
+                          while (generation.get() == myGen && sock.isConnected) {
+                              if (!send(JSONObject().put("type", "ping"))) break
+                              Thread.sleep(4000)
+                          }
+                      } catch (_: Exception) {
+                          try { sock?.close() } catch (_: Exception) {}
+                          if (generation.get() == myGen) {
+                              closeActiveSocket()
+                              onConnectionChanged(false, "Đang đợi mở app MotoHUD trên kính...")
+                              try {
+                                  Thread.sleep(2500)
+                              } catch (_: InterruptedException) {
+                                  break
+                              }
+                          }
+                      }
+                  }
+              }
+
+              private fun closeActiveSocket() {
+                  isConnected = false
+                  try { outStream?.close() } catch (_: Exception) {}
+                  try { socket?.close() } catch (_: Exception) {}
+                  outStream = null
+                  socket = null
+              }
+
+              private fun closeAllSockets() {
+                  try { connectingSocket?.close() } catch (_: Exception) {}
+                  connectingSocket = null
+                  closeActiveSocket()
+              }
+          }
+          EOF
 
           cat << 'EOF' > glasses/build.gradle.kts
           plugins {
@@ -55,8 +290,8 @@ jobs:
                   applicationId = "com.motohud.glasses"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 6
-                  versionName = "4.2"
+                  versionCode = 7
+                  versionName = "4.3"
               }
 
               buildTypes {
@@ -92,6 +327,8 @@ jobs:
                   <item name="android:windowContentOverlay">@null</item>
                   <item name="android:windowAnimationStyle">@null</item>
                   <item name="android:windowFullscreen">true</item>
+                  <item name="android:defaultFocusHighlightEnabled" tools:targetApi="o">false</item>
+                  <item name="android:colorControlHighlight">@android:color/transparent</item>
                   <item name="android:forceDarkAllowed" tools:targetApi="q">false</item>
               </style>
           </resources>
@@ -145,43 +382,37 @@ jobs:
 
           import android.Manifest
           import android.app.Activity
+          import android.content.Context
           import android.content.Intent
           import android.content.pm.PackageManager
           import android.graphics.Canvas
           import android.graphics.Color
           import android.graphics.PixelFormat
+          import android.graphics.Rect
           import android.graphics.drawable.ColorDrawable
           import android.os.Build
           import android.os.Bundle
           import android.os.Handler
           import android.os.Looper
-          import android.os.SystemClock
           import android.view.KeyEvent
-          import android.view.SurfaceHolder
-          import android.view.SurfaceView
+          import android.view.MotionEvent
           import android.view.View
+          import android.view.ViewGroup
           import android.view.Window
           import android.view.WindowManager
           import android.widget.FrameLayout
-          import android.widget.Toast
           import androidx.core.content.ContextCompat
 
           class HudActivity : Activity() {
 
               private lateinit var hudView: HudView
-              private lateinit var surfaceView: HudSurfaceView
-              private var useSurface565 = false
               private var askedPerms = false
-              private var lastTapMs = 0L
 
               private val uiHandler = Handler(Looper.getMainLooper())
-              private val singleTapAction = Runnable {
-                  HudBus.toggleStandbyLocal()
-              }
               private val clockTick = object : Runnable {
                   override fun run() {
                       if (!HudBus.current.standby) {
-                          refreshActiveSurface()
+                          hudView.invalidate()
                       }
                       uiHandler.postDelayed(this, 5000L)
                   }
@@ -206,12 +437,15 @@ jobs:
                   hudView = HudView(this).apply {
                       setLayerType(View.LAYER_TYPE_SOFTWARE, null)
                       setBackgroundColor(Color.BLACK)
-                  }
-                  surfaceView = HudSurfaceView().apply {
-                      visibility = View.GONE
+                      isFocusable = false
+                      isFocusableInTouchMode = false
+                      isClickable = false
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                          defaultFocusHighlightEnabled = false
+                      }
                   }
 
-                  val root = FrameLayout(this).apply {
+                  val root = NoFocusRoot(this).apply {
                       setBackgroundColor(Color.BLACK)
                       addView(
                           hudView,
@@ -220,70 +454,52 @@ jobs:
                               FrameLayout.LayoutParams.MATCH_PARENT
                           )
                       )
-                      addView(
-                          surfaceView,
-                          FrameLayout.LayoutParams(
-                              FrameLayout.LayoutParams.MATCH_PARENT,
-                              FrameLayout.LayoutParams.MATCH_PARENT
-                          )
-                      )
-                      setOnClickListener { handleTouchpadTap() }
                   }
                   setContentView(root)
+                  disableFocusRecursively(window.decorView)
                   hideSystemBars()
 
                   HudBus.listener = { newState ->
                       runOnUiThread {
                           applyStandbyWindowFlags(newState.standby)
                           hudView.updateState(newState)
-                          if (useSurface565) surfaceView.renderNow()
                       }
                   }
                   applyStandbyWindowFlags(HudBus.current.standby)
                   hudView.updateState(HudBus.current)
               }
 
-              private fun handleTouchpadTap() {
-                  val now = SystemClock.uptimeMillis()
-                  if (now - lastTapMs < 340L) {
-                      uiHandler.removeCallbacks(singleTapAction)
-                      lastTapMs = 0L
-                      toggleRenderMode()
-                  } else {
-                      lastTapMs = now
-                      uiHandler.postDelayed(singleTapAction, 340L)
+              private fun disableFocusRecursively(v: View?) {
+                  if (v == null) return
+                  v.isFocusable = false
+                  v.isFocusableInTouchMode = false
+                  v.isClickable = false
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      v.defaultFocusHighlightEnabled = false
                   }
-              }
-
-              private fun toggleRenderMode() {
-                  useSurface565 = !useSurface565
-                  if (useSurface565) {
-                      hudView.visibility = View.GONE
-                      surfaceView.visibility = View.VISIBLE
-                      surfaceView.renderNow()
-                      Toast.makeText(this, "Chế độ màn hình: Surface RGB_565", Toast.LENGTH_SHORT).show()
-                  } else {
-                      surfaceView.visibility = View.GONE
-                      hudView.visibility = View.VISIBLE
-                      hudView.invalidate()
-                      Toast.makeText(this, "Chế độ màn hình: Software Raw Black", Toast.LENGTH_SHORT).show()
+                  if (v is ViewGroup) {
+                      v.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                      for (i in 0 until v.childCount) {
+                          disableFocusRecursively(v.getChildAt(i))
+                      }
                   }
-              }
-
-              private fun refreshActiveSurface() {
-                  if (useSurface565) {
-                      surfaceView.renderNow()
-                  } else {
-                      hudView.invalidate()
-                  }
+                  v.clearFocus()
               }
 
               override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
                   if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) {
-                      handleTouchpadTap()
+                      HudBus.toggleStandbyLocal()
                       return true
                   }
                   return super.onKeyDown(keyCode, event)
+              }
+
+              override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {
+                  if (ev?.action == MotionEvent.ACTION_UP) {
+                      HudBus.toggleStandbyLocal()
+                      return true
+                  }
+                  return super.dispatchTouchEvent(ev)
               }
 
               private fun applyStandbyWindowFlags(standby: Boolean) {
@@ -332,18 +548,17 @@ jobs:
 
               override fun onResume() {
                   super.onResume()
+                  disableFocusRecursively(window.decorView)
                   hideSystemBars()
                   checkAndStartService()
                   HudBus.listener = { newState ->
                       runOnUiThread {
                           applyStandbyWindowFlags(newState.standby)
                           hudView.updateState(newState)
-                          if (useSurface565) surfaceView.renderNow()
                       }
                   }
                   applyStandbyWindowFlags(HudBus.current.standby)
                   hudView.updateState(HudBus.current)
-                  refreshActiveSurface()
                   uiHandler.postDelayed(clockTick, 5000L)
               }
 
@@ -354,7 +569,6 @@ jobs:
 
               override fun onDestroy() {
                   uiHandler.removeCallbacks(clockTick)
-                  uiHandler.removeCallbacks(singleTapAction)
                   HudBus.listener = null
                   super.onDestroy()
               }
@@ -371,52 +585,19 @@ jobs:
                       )
               }
 
-              private inner class HudSurfaceView : SurfaceView(this@HudActivity), SurfaceHolder.Callback {
-                  @Volatile
-                  private var ready = false
-
+              private class NoFocusRoot(context: Context) : FrameLayout(context) {
                   init {
-                      holder.setFormat(PixelFormat.RGB_565)
-                      holder.addCallback(this)
                       isFocusable = false
+                      isFocusableInTouchMode = false
                       isClickable = false
-                  }
-
-                  override fun surfaceCreated(h: SurfaceHolder) {
-                      ready = true
-                      renderNow()
-                  }
-
-                  override fun surfaceChanged(h: SurfaceHolder, format: Int, w: Int, hgt: Int) {
-                      ready = true
-                      renderNow()
-                  }
-
-                  override fun surfaceDestroyed(h: SurfaceHolder) {
-                      ready = false
-                  }
-
-                  fun renderNow() {
-                      if (!ready || visibility != View.VISIBLE) return
-                      val w = width.toFloat()
-                      val h = height.toFloat()
-                      if (w <= 0f || h <= 0f) return
-                      var c: Canvas? = null
-                      try {
-                          c = holder.lockCanvas()
-                          if (c != null) {
-                              hudView.drawOntoCanvas(c, w, h)
-                          }
-                      } catch (_: Exception) {
-                      } finally {
-                          if (c != null) {
-                              try {
-                                  holder.unlockCanvasAndPost(c)
-                              } catch (_: Exception) {
-                              }
-                          }
+                      descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                          defaultFocusHighlightEnabled = false
                       }
                   }
+
+                  override fun requestFocus(direction: Int, previouslyFocusedRect: Rect?): Boolean = false
+                  override fun onDrawForeground(canvas: Canvas) {}
               }
           }
           EOF
