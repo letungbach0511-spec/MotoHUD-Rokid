@@ -214,7 +214,7 @@ jobs:
                   }
 
                   while (generation.get() == myGen) {
-                      var sock: BluetoothSocket? = null
+                      var openedSock: BluetoothSocket? = null
                       try {
                           if (!adapter.isEnabled) {
                               if (generation.get() == myGen) onConnectionChanged(false, "Hãy bật Bluetooth trên điện thoại")
@@ -224,35 +224,36 @@ jobs:
 
                           if (generation.get() == myGen) onConnectionChanged(false, "Đang kết nối tới kính...")
                           val device = adapter.getRemoteDevice(mac)
-                          sock = try {
+                          val activeSock: BluetoothSocket = try {
                               device.createInsecureRfcommSocketToServiceRecord(SPP_UUID)
                           } catch (_: Exception) {
                               device.createRfcommSocketToServiceRecord(SPP_UUID)
                           }
-                          connectingSocket = sock
+                          openedSock = activeSock
+                          connectingSocket = activeSock
 
                           try {
                               adapter.cancelDiscovery()
                           } catch (_: Exception) {
                           }
 
-                          sock.connect()
+                          activeSock.connect()
                           if (generation.get() != myGen) {
-                              try { sock.close() } catch (_: Exception) {}
+                              try { activeSock.close() } catch (_: Exception) {}
                               return
                           }
                           connectingSocket = null
-                          socket = sock
-                          outStream = sock.outputStream
+                          socket = activeSock
+                          outStream = activeSock.outputStream
                           isConnected = true
                           onConnectionChanged(true, "Đã kết nối: ${device.name ?: mac}")
 
-                          while (generation.get() == myGen && sock.isConnected) {
+                          while (generation.get() == myGen && activeSock.isConnected) {
                               if (!send(JSONObject().put("type", "ping"))) break
                               Thread.sleep(4000)
                           }
                       } catch (_: Exception) {
-                          try { sock?.close() } catch (_: Exception) {}
+                          try { openedSock?.close() } catch (_: Exception) {}
                           if (generation.get() == myGen) {
                               closeActiveSocket()
                               onConnectionChanged(false, "Đang đợi mở app MotoHUD trên kính...")
