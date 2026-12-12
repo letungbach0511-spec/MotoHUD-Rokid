@@ -1,4 +1,4 @@
-name: Build MotoHUD Rokid APKs
+name: Build MotoHUD Rokid v5 APKs
 
 on:
   push:
@@ -12,7 +12,7 @@ jobs:
       - name: Tai ma nguon
         uses: actions/checkout@v4
 
-      - name: Giai nen ma nguon
+      - name: Giai nen ma nguon goc
         run: |
           if [ -f "MotoHUD-Rokid-v4.zip" ]; then
             unzip -o MotoHUD-Rokid-v4.zip
@@ -20,106 +20,899 @@ jobs:
             unzip -o MotoHUD-Rokid.zip
           fi
 
-      - name: Xoa vien Focus Highlight tren kinh va sua loi ban do luoi duong
+      - name: Nap giao dien AR 2.5D v5_HudView.kt len kinh
         run: |
-          python3 - << 'PYEOF'
-          import re
+          V5_HUD=$(find . -maxdepth 2 -iname "v5_HudView*" | head -n 1 || true)
+          if [ -n "$V5_HUD" ]; then
+            cp -f "$V5_HUD" glasses/src/main/java/com/motohud/glasses/HudView.kt
+          else
+            echo "Loi: Chua tim thay file v5_HudView.kt o thu muc goc kho GitHub!"
+            exit 1
+          fi
 
-          # 1. Cap nhat HudView.kt: Nen den trong suot + tang do net luoi duong phu
-          p_hv = "glasses/src/main/java/com/motohud/glasses/HudView.kt"
-          hv = open(p_hv, encoding="utf-8").read()
-          hv = hv.replace("canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)", "canvas.drawColor(Color.BLACK)")
-          hv = hv.replace("#7800D94B", "#BD00E655")
-          hv = hv.replace("#B51AFF6E", "#E633FF7A")
-          hv = hv.replace("roadNetPaint.strokeWidth = 2.0f * s", "roadNetPaint.strokeWidth = 2.3f * s")
-          open(p_hv, "w", encoding="utf-8").write(hv)
+      - name: Tich hop GraphRouteMatcher, La ban, LinkResolver v5 va xoa vien kinh
+        run: |
+          cat << 'EOF' > phone/src/main/java/com/motohud/phone/CompassHeadingTracker.kt
+          package com.motohud.phone
 
-          # 2. Cap nhat BtServer.kt: Luu dem luoi duong vao bo nho kinh
-          p_bs = "glasses/src/main/java/com/motohud/glasses/BtServer.kt"
-          bs = open(p_bs, encoding="utf-8").read()
-          if "last_map.json" not in bs:
-              bs = bs.replace(
-                  "if (!running.compareAndSet(false, true)) return",
-                  "if (!running.compareAndSet(false, true)) return\n"
-                  "        try {\n"
-                  "            val f = java.io.File(context.filesDir, \"last_map.json\")\n"
-                  "            if (f.exists()) parseMessage(f.readText())\n"
-                  "        } catch (_: Exception) {}",
-                  1
-              )
-              bs = bs.replace(
-                  "parseMessage(line)",
-                  "if (line.contains(\"\\\"type\\\":\\\"map\\\"\")) {\n"
-                  "                    try { java.io.File(context.filesDir, \"last_map.json\").writeText(line) } catch (_: Exception) {}\n"
-                  "                }\n"
-                  "                parseMessage(line)",
-                  1
-              )
-          open(p_bs, "w", encoding="utf-8").write(bs)
+          import android.content.Context
+          import android.hardware.Sensor
+          import android.hardware.SensorEvent
+          import android.hardware.SensorEventListener
+          import android.hardware.SensorManager
+          import kotlin.math.abs
 
-          # 3. Cap nhat StreetNetworkFetcher.kt: Truy van B-tree nhanh gap 10 lan
-          p_sn = "phone/src/main/java/com/motohud/phone/StreetNetworkFetcher.kt"
-          sn = open(p_sn, encoding="utf-8").read()
-          if "lz4.overpass-api.de" not in sn:
-              sn = sn.replace(
-                  "private val ENDPOINTS = listOf(",
-                  "private val ENDPOINTS = listOf(\n        \"https://lz4.overpass-api.de/api/interpreter\","
-              )
-          sn = re.sub(
-              r'val query = """\[out:json\]\[timeout:\d+\];way\["highway"[^\n]*"""',
-              'val query = """[out:json][timeout:10];way["highway"](around:$radiusMeters,$latStr,$lngStr);out geom;"""',
-              sn
-          )
-          sn = re.sub(r"connectTimeout = \d+", "connectTimeout = 7000", sn)
-          sn = re.sub(r"readTimeout = \d+", "readTimeout = 10000", sn)
-          if '"footway"' not in sn:
-              sn = sn.replace(
-                  'val hw = tags?.optString("highway", "").orEmpty()',
-                  'val hw = tags?.optString("highway", "").orEmpty()\n'
-                  '            if (hw in setOf("footway", "pedestrian", "steps", "path", "cycleway", "corridor", "bridleway", "proposed", "construction", "platform")) continue'
-              )
-          open(p_sn, "w", encoding="utf-8").write(sn)
+          class CompassHeadingTracker(
+              context: Context,
+              private val onHeadingChanged: (Float) -> Unit
+          ) : SensorEventListener {
 
-          # 4. Cap nhat HudService.kt: Tu dong dong bo lai luoi duong moi 8 giay sang kinh
-          p_hs = "phone/src/main/java/com/motohud/phone/HudService.kt"
-          hs = open(p_hs, encoding="utf-8").read()
-          hs, n_rep = re.subn(
-              r"if \(connected\) \{\s*if \(cachedRoads\.isNotEmpty\(\)\) sendRoadNetworkToGlasses\(cachedRoads\)\s*currentRoute\?\.let \{ sendRoutePointsToGlasses\(it\.points, forceWake = false\) \}\s*activeGmaps\?\.let \{ pushGmapsFrameToGlasses\(it, forceWake = true\) \}\s*\}",
-              "if (connected) {\n"
-              "                mainHandler.postDelayed({\n"
-              "                    if (cachedRoads.isNotEmpty()) {\n"
-              "                        sendRoadNetworkToGlasses(cachedRoads)\n"
-              "                    } else {\n"
-              "                        lastLocation?.let { maybeRefreshNearbyRoads(it.latitude, it.longitude, force = true) }\n"
-              "                    }\n"
-              "                    currentRoute?.let { sendRoutePointsToGlasses(it.points, forceWake = false) }\n"
-              "                    activeGmaps?.let { pushGmapsFrameToGlasses(it, forceWake = true) }\n"
-              "                }, 350L)\n"
-              "            }",
-              hs,
-              count=1
-          )
-          assert n_rep == 1, "Regex failed"
-          hs = hs.replace(
-              'updateNotification("$finalInst (${distToStep.toInt()}m) • $etaStr")',
-              'updateNotification("$finalInst (${distToStep.toInt()}m) • $etaStr")\n'
-              '        if (cachedRoads.isEmpty()) {\n'
-              '            maybeRefreshNearbyRoads(loc.latitude, loc.longitude)\n'
-              '        } else if ((System.currentTimeMillis() / 1000L) % 8L == 0L) {\n'
-              '            sendRoadNetworkToGlasses(cachedRoads)\n'
-              '        }'
-          )
-          hs = hs.replace(
-              'updateNotification("[GMaps] ${gm.instruction} (${gm.stepDistanceM.toInt()}m) • ${gm.etaText}")',
-              'updateNotification("[GMaps] ${gm.instruction} (${gm.stepDistanceM.toInt()}m) • ${gm.etaText}")\n'
-              '        if (cachedRoads.isEmpty() && (lat != 0.0 || lng != 0.0)) {\n'
-              '            maybeRefreshNearbyRoads(lat, lng)\n'
-              '        } else if (cachedRoads.isNotEmpty() && (System.currentTimeMillis() / 1000L) % 8L == 0L) {\n'
-              '            sendRoadNetworkToGlasses(cachedRoads)\n'
-              '        }'
-          )
-          open(p_hs, "w", encoding="utf-8").write(hs)
-          PYEOF
+              private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+              private val rotSensor: Sensor? = sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+              private val rotMatrix = FloatArray(9)
+              private val orientation = FloatArray(3)
+              private var smoothedHeading: Float = Float.NaN
+              private var registered = false
+
+              fun start() {
+                  val sensor = rotSensor ?: return
+                  if (registered) return
+                  registered = sensorManager?.registerListener(
+                      this,
+                      sensor,
+                      SensorManager.SENSOR_DELAY_UI
+                  ) == true
+              }
+
+              fun stop() {
+                  if (!registered) return
+                  try {
+                      sensorManager?.unregisterListener(this)
+                  } catch (_: Exception) {
+                  }
+                  registered = false
+              }
+
+              override fun onSensorChanged(event: SensorEvent?) {
+                  val ev = event ?: return
+                  if (ev.sensor.type != Sensor.TYPE_ROTATION_VECTOR) return
+                  try {
+                      SensorManager.getRotationMatrixFromVector(rotMatrix, ev.values)
+                      SensorManager.getOrientation(rotMatrix, orientation)
+                      val rawDeg = ((Math.toDegrees(orientation[0].toDouble()) + 360.0) % 360.0).toFloat()
+                      val next = if (smoothedHeading.isNaN()) {
+                          rawDeg
+                      } else {
+                          var delta = (rawDeg - smoothedHeading) % 360f
+                          if (delta > 180f) delta -= 360f
+                          if (delta < -180f) delta += 360f
+                          if (abs(delta) < 1.5f) return
+                          ((smoothedHeading + delta * 0.25f) + 360f) % 360f
+                      }
+                      smoothedHeading = next
+                      onHeadingChanged(next)
+                  } catch (_: Exception) {
+                  }
+              }
+
+              override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+          }
+          EOF
+
+          cat << 'EOF' > phone/src/main/java/com/motohud/phone/GraphRouteMatcher.kt
+          package com.motohud.phone
+
+          import java.text.Normalizer
+          import kotlin.math.abs
+          import kotlin.math.atan2
+          import kotlin.math.cos
+          import kotlin.math.hypot
+          import kotlin.math.sin
+          import kotlin.math.sqrt
+
+          object GraphRouteMatcher {
+
+              @Volatile
+              var latestInstructionHint: String = ""
+
+              @Volatile
+              var activeFullRoutePoints: List<LatLng> = emptyList()
+
+              private data class ProjectResult(val point: LatLng, val distM: Double)
+
+              private data class TracedVertex(
+                  val pt: LatLng,
+                  val distFromUserM: Double,
+                  val incomingBearing: Float,
+                  val roadIndex: Int
+              )
+
+              private data class BranchMatch(
+                  val tracedCutIndex: Int,
+                  val branchPoints: List<LatLng>
+              )
+
+              fun buildGuidancePath(
+                  userLat: Double,
+                  userLng: Double,
+                  bearingDeg: Float,
+                  stepDistM: Double,
+                  maneuver: String,
+                  roads: List<RoadPoly>
+              ): List<LatLng> {
+                  val fullSlice = trySliceActiveFullRoute(userLat, userLng, bearingDeg)
+                  if (fullSlice != null && fullSlice.size >= 2) {
+                      return fullSlice
+                  }
+
+                  val cosLat = cos(Math.toRadians(userLat)).coerceAtLeast(0.2)
+                  val targetNameNorm = extractTargetStreetNorm(latestInstructionHint)
+                  val hasTurnManeuver = maneuver in setOf(
+                      "left", "sharp left", "slight left",
+                      "right", "sharp right", "slight right",
+                      "uturn"
+                  )
+                  val maxMainTraceM = if (hasTurnManeuver && stepDistM <= 215.0) {
+                      stepDistM.coerceIn(10.0, 215.0)
+                  } else {
+                      215.0
+                  }
+
+                  var startRoadIdx = -1
+                  var startSegIdx = 0
+                  var startForward = true
+                  var startSnapPt = LatLng(userLat, userLng)
+                  var bestSnapScore = Double.MAX_VALUE
+
+                  for (rIdx in roads.indices) {
+                      val (_, pts) = roads[rIdx]
+                      for (i in 0 until pts.size - 1) {
+                          val a = pts[i]
+                          val b = pts[i + 1]
+                          val proj = projectOntoSegment(userLat, userLng, a, b, cosLat)
+                          if (proj.distM > 40.0) continue
+
+                          val fwdBrg = bearingDegBetween(a.lat, a.lng, b.lat, b.lng)
+                          val revBrg = (fwdBrg + 180f) % 360f
+                          val dFwd = angleDiff(bearingDeg, fwdBrg)
+                          val dRev = angleDiff(bearingDeg, revBrg)
+                          val minAng = minOf(dFwd, dRev)
+                          if (minAng > 68f) continue
+
+                          val score = proj.distM + minAng * 0.38
+                          if (score < bestSnapScore) {
+                              bestSnapScore = score
+                              startRoadIdx = rIdx
+                              startSegIdx = i
+                              startForward = dFwd <= dRev
+                              startSnapPt = proj.point
+                          }
+                      }
+                  }
+
+                  if (startRoadIdx < 0) {
+                      return buildFallbackVectorPath(userLat, userLng, bearingDeg, stepDistM, maneuver, cosLat)
+                  }
+
+                  val backStub = computeBackPoint(startRoadIdx, startSegIdx, startForward, startSnapPt, roads)
+                  val startRoadPts = roads[startRoadIdx].component2()
+                  val segA = startRoadPts[startSegIdx]
+                  val segB = startRoadPts[startSegIdx + 1]
+                  val initBrg = if (startForward) {
+                      bearingDegBetween(segA.lat, segA.lng, segB.lat, segB.lng)
+                  } else {
+                      bearingDegBetween(segB.lat, segB.lng, segA.lat, segA.lng)
+                  }
+
+                  val traced = ArrayList<TracedVertex>(36)
+                  traced.add(TracedVertex(startSnapPt, 0.0, initBrg, startRoadIdx))
+
+                  val visitedRoads = HashSet<Int>()
+                  visitedRoads.add(startRoadIdx)
+
+                  val searchLimitM = if (hasTurnManeuver && stepDistM <= 215.0) {
+                      (maxMainTraceM + 32.0).coerceAtMost(242.0)
+                  } else {
+                      215.0
+                  }
+
+                  var curRoadIdx = startRoadIdx
+                  var curForward = startForward
+                  var curIndex = if (startForward) startSegIdx + 1 else startSegIdx
+                  var accumulatedM = 0.0
+                  var lastPt = startSnapPt
+                  var lastBrg = initBrg
+
+                  while (accumulatedM < searchLimitM) {
+                      val (curRoadName, curPts) = roads[curRoadIdx]
+                      val curRoadNorm = normalizeVn(curRoadName)
+
+                      while (if (curForward) curIndex < curPts.size else curIndex >= 0) {
+                          val nextPt = curPts[curIndex]
+                          val segD = fastMeters(lastPt.lat, lastPt.lng, nextPt.lat, nextPt.lng)
+                          if (segD > 0.4) {
+                              lastBrg = bearingDegBetween(lastPt.lat, lastPt.lng, nextPt.lat, nextPt.lng)
+                              if (accumulatedM + segD >= searchLimitM) {
+                                  val ratio = ((searchLimitM - accumulatedM) / segD).coerceIn(0.0, 1.0)
+                                  val endPt = LatLng(
+                                      lastPt.lat + (nextPt.lat - lastPt.lat) * ratio,
+                                      lastPt.lng + (nextPt.lng - lastPt.lng) * ratio
+                                  )
+                                  accumulatedM = searchLimitM
+                                  traced.add(TracedVertex(endPt, accumulatedM, lastBrg, curRoadIdx))
+                                  lastPt = endPt
+                                  break
+                              } else {
+                                  accumulatedM += segD
+                                  traced.add(TracedVertex(nextPt, accumulatedM, lastBrg, curRoadIdx))
+                                  lastPt = nextPt
+                              }
+                          }
+                          curIndex += if (curForward) 1 else -1
+                      }
+
+                      if (accumulatedM >= searchLimitM) break
+
+                      var nextChainRoad = -1
+                      var nextChainFwd = true
+                      var nextChainStartIdx = 0
+                      var bestChainScore = Double.MAX_VALUE
+
+                      for (candIdx in roads.indices) {
+                          if (candIdx in visitedRoads) continue
+                          val (candName, candPts) = roads[candIdx]
+                          if (candPts.size < 2) continue
+                          val candNorm = normalizeVn(candName)
+
+                          for (vIdx in candPts.indices) {
+                              val dNode = fastMeters(lastPt.lat, lastPt.lng, candPts[vIdx].lat, candPts[vIdx].lng)
+                              if (dNode > 13.0) continue
+
+                              for (dirFwd in listOf(true, false)) {
+                                  val stepIdx = if (dirFwd) vIdx + 1 else vIdx - 1
+                                  if (stepIdx !in candPts.indices) continue
+                                  val targetNode = candPts[stepIdx]
+                                  if (fastMeters(candPts[vIdx].lat, candPts[vIdx].lng, targetNode.lat, targetNode.lng) < 1.0) continue
+                                  val outBrg = bearingDegBetween(candPts[vIdx].lat, candPts[vIdx].lng, targetNode.lat, targetNode.lng)
+                                  val ang = angleDiff(lastBrg, outBrg)
+                                  if (ang > 38f) continue
+
+                                  val sameNameBonus = if (curRoadNorm.isNotBlank() && curRoadNorm == candNorm) -18.0 else 0.0
+                                  val sc = dNode + ang * 0.45 + sameNameBonus
+                                  if (sc < bestChainScore) {
+                                      bestChainScore = sc
+                                      nextChainRoad = candIdx
+                                      nextChainFwd = dirFwd
+                                      nextChainStartIdx = stepIdx
+                                  }
+                              }
+                          }
+                      }
+
+                      if (nextChainRoad < 0) break
+                      visitedRoads.add(nextChainRoad)
+                      curRoadIdx = nextChainRoad
+                      curForward = nextChainFwd
+                      curIndex = nextChainStartIdx
+                  }
+
+                  if (hasTurnManeuver && stepDistM <= 210.0 && traced.size >= 2) {
+                      val branchMatch = findBestTurnBranch(
+                          traced = traced,
+                          targetDistM = maxMainTraceM,
+                          maneuver = maneuver,
+                          targetNameNorm = targetNameNorm,
+                          roads = roads
+                      )
+                      if (branchMatch != null) {
+                          val out = ArrayList<LatLng>(traced.size + branchMatch.branchPoints.size + 2)
+                          if (backStub != null) out.add(backStub)
+                          for (k in 0..branchMatch.tracedCutIndex) {
+                              appendDistinct(out, traced[k].pt)
+                          }
+                          for (bp in branchMatch.branchPoints) {
+                              appendDistinct(out, bp)
+                          }
+                          if (out.size >= 2) return out
+                      }
+                  }
+
+                  val out = ArrayList<LatLng>(traced.size + 3)
+                  if (backStub != null) out.add(backStub)
+                  var endBrg = initBrg
+                  for (i in traced.indices) {
+                      val tv = traced[i]
+                      if (tv.distFromUserM <= maxMainTraceM || i == 0) {
+                          appendDistinct(out, tv.pt)
+                          endBrg = tv.incomingBearing
+                      } else {
+                          val prev = traced[i - 1]
+                          val span = (tv.distFromUserM - prev.distFromUserM).coerceAtLeast(0.1)
+                          val ratio = ((maxMainTraceM - prev.distFromUserM) / span).coerceIn(0.0, 1.0)
+                          val cutPt = LatLng(
+                              prev.pt.lat + (tv.pt.lat - prev.pt.lat) * ratio,
+                              prev.pt.lng + (tv.pt.lng - prev.pt.lng) * ratio
+                          )
+                          appendDistinct(out, cutPt)
+                          endBrg = tv.incomingBearing
+                          break
+                      }
+                  }
+
+                  if (hasTurnManeuver && stepDistM <= 185.0 && out.size >= 2) {
+                      val tip = out.last()
+                      val turnDelta = maneuverIdealAngle(maneuver)
+                      if (turnDelta != 0f) {
+                          val turnRad = Math.toRadians(((endBrg + turnDelta + 360f) % 360f).toDouble())
+                          val stubM = 52.0
+                          appendDistinct(
+                              out,
+                              LatLng(
+                                  tip.lat + (stubM * cos(turnRad)) / 111320.0,
+                                  tip.lng + (stubM * sin(turnRad)) / (111320.0 * cosLat)
+                              )
+                          )
+                      }
+                  }
+
+                  return if (out.size >= 2) {
+                      out
+                  } else {
+                      buildFallbackVectorPath(userLat, userLng, bearingDeg, stepDistM, maneuver, cosLat)
+                  }
+              }
+
+              private fun findBestTurnBranch(
+                  traced: List<TracedVertex>,
+                  targetDistM: Double,
+                  maneuver: String,
+                  targetNameNorm: String,
+                  roads: List<RoadPoly>
+              ): BranchMatch? {
+                  val minWindow = (targetDistM - 34.0).coerceAtLeast(0.0)
+                  val maxWindow = targetDistM + 32.0
+                  val idealTurn = maneuverIdealAngle(maneuver)
+
+                  var bestScore = Double.MAX_VALUE
+                  var bestCutIdx = -1
+                  var bestBranchPts: List<LatLng>? = null
+
+                  for (k in 1 until traced.size) {
+                      val tv = traced[k]
+                      if (tv.distFromUserM < minWindow || tv.distFromUserM > maxWindow) continue
+
+                      for (rIdx in roads.indices) {
+                          if (rIdx == tv.roadIndex) continue
+                          val (rName, rPts) = roads[rIdx]
+                          if (rPts.size < 2) continue
+                          val rNorm = normalizeVn(rName)
+                          val nameMatched = isStreetNameMatch(rNorm, targetNameNorm)
+
+                          for (vIdx in rPts.indices) {
+                              val dJoint = fastMeters(tv.pt.lat, tv.pt.lng, rPts[vIdx].lat, rPts[vIdx].lng)
+                              if (dJoint > 15.0) continue
+
+                              for (dirFwd in listOf(true, false)) {
+                                  val branchTrace = collectBranchGeometry(rPts, vIdx, dirFwd, 92.0)
+                                  if (branchTrace.size < 2) continue
+                                  val lookPt = branchTrace[minOf(2, branchTrace.size - 1)]
+                                  val branchBrg = bearingDegBetween(branchTrace[0].lat, branchTrace[0].lng, lookPt.lat, lookPt.lng)
+                                  val signedTurn = signedAngleDelta(tv.incomingBearing, branchBrg)
+
+                                  if (!isTurnCompatible(maneuver, signedTurn, nameMatched)) continue
+
+                                  val distPenalty = abs(tv.distFromUserM - targetDistM) * 1.15
+                                  val anglePenalty = abs(signedTurn - idealTurn) * 0.42
+                                  val jointPenalty = dJoint * 0.9
+                                  val nameBonus = if (nameMatched) -120.0 else 0.0
+                                  val totalScore = distPenalty + anglePenalty + jointPenalty + nameBonus
+
+                                  if (totalScore < bestScore) {
+                                      bestScore = totalScore
+                                      bestCutIdx = k
+                                      bestBranchPts = branchTrace
+                                  }
+                              }
+                          }
+                      }
+                  }
+
+                  val winningPts = bestBranchPts ?: return null
+                  if (bestCutIdx < 1) return null
+                  return BranchMatch(bestCutIdx, winningPts)
+              }
+
+              private fun collectBranchGeometry(
+                  pts: List<LatLng>,
+                  startIdx: Int,
+                  forward: Boolean,
+                  maxLenM: Double
+              ): List<LatLng> {
+                  val out = ArrayList<LatLng>(16)
+                  var prev = pts[startIdx]
+                  out.add(prev)
+                  var acc = 0.0
+                  var idx = if (forward) startIdx + 1 else startIdx - 1
+                  while (idx in pts.indices && acc < maxLenM) {
+                      val nxt = pts[idx]
+                      val d = fastMeters(prev.lat, prev.lng, nxt.lat, nxt.lng)
+                      if (d > 0.5) {
+                          if (acc + d >= maxLenM) {
+                              val r = ((maxLenM - acc) / d).coerceIn(0.0, 1.0)
+                              out.add(LatLng(prev.lat + (nxt.lat - prev.lat) * r, prev.lng + (nxt.lng - prev.lng) * r))
+                              break
+                          }
+                          out.add(nxt)
+                          acc += d
+                          prev = nxt
+                      }
+                      idx += if (forward) 1 else -1
+                  }
+                  return out
+              }
+
+              private fun isTurnCompatible(maneuver: String, signedTurn: Float, nameMatched: Boolean): Boolean {
+                  return when (maneuver) {
+                      "left", "sharp left" -> signedTurn in -165f..(if (nameMatched) -10f else -22f)
+                      "right", "sharp right" -> signedTurn in (if (nameMatched) 10f else 22f)..165f
+                      "slight left" -> signedTurn in -120f..-8f
+                      "slight right" -> signedTurn in 8f..120f
+                      "uturn" -> abs(signedTurn) >= 120f
+                      else -> abs(signedTurn) <= 45f
+                  }
+              }
+
+              private fun maneuverIdealAngle(maneuver: String): Float = when (maneuver) {
+                  "left" -> -88f
+                  "sharp left" -> -115f
+                  "slight left" -> -42f
+                  "right" -> 88f
+                  "sharp right" -> 115f
+                  "slight right" -> 42f
+                  "uturn" -> -172f
+                  else -> 0f
+              }
+
+              private fun computeBackPoint(
+                  roadIdx: Int,
+                  segIdx: Int,
+                  forward: Boolean,
+                  snapPt: LatLng,
+                  roads: List<RoadPoly>
+              ): LatLng? {
+                  val pts = roads[roadIdx].component2()
+                  val backTarget = if (forward) pts[segIdx] else pts[segIdx + 1]
+                  val d = fastMeters(snapPt.lat, snapPt.lng, backTarget.lat, backTarget.lng)
+                  if (d < 1.5) return null
+                  if (d <= 24.0) return backTarget
+                  val r = 24.0 / d
+                  return LatLng(
+                      snapPt.lat + (backTarget.lat - snapPt.lat) * r,
+                      snapPt.lng + (backTarget.lng - snapPt.lng) * r
+                  )
+              }
+
+              private fun trySliceActiveFullRoute(
+                  userLat: Double,
+                  userLng: Double,
+                  bearingDeg: Float
+              ): List<LatLng>? {
+                  val pts = activeFullRoutePoints
+                  if (pts.size < 2) return null
+                  val cosLat = cos(Math.toRadians(userLat)).coerceAtLeast(0.2)
+                  var bestIdx = -1
+                  var bestSnap = LatLng(userLat, userLng)
+                  var bestDist = Double.MAX_VALUE
+
+                  for (i in 0 until pts.size - 1) {
+                      val pr = projectOntoSegment(userLat, userLng, pts[i], pts[i + 1], cosLat)
+                      if (pr.distM > 35.0) continue
+                      val segBrg = bearingDegBetween(pts[i].lat, pts[i].lng, pts[i + 1].lat, pts[i + 1].lng)
+                      if (angleDiff(bearingDeg, segBrg) > 68f) continue
+                      if (pr.distM < bestDist) {
+                          bestDist = pr.distM
+                          bestIdx = i
+                          bestSnap = pr.point
+                      }
+                  }
+                  if (bestIdx < 0) return null
+
+                  val slice = ArrayList<LatLng>(40)
+                  slice.add(pts[bestIdx])
+                  appendDistinct(slice, bestSnap)
+                  var acc = 0.0
+                  var prev = bestSnap
+                  for (k in (bestIdx + 1) until pts.size) {
+                      val p = pts[k]
+                      val d = fastMeters(prev.lat, prev.lng, p.lat, p.lng)
+                      if (d > 0.5) {
+                          appendDistinct(slice, p)
+                          acc += d
+                          prev = p
+                          if (acc >= 225.0) break
+                      }
+                  }
+                  return if (slice.size >= 2) slice else null
+              }
+
+              private fun buildFallbackVectorPath(
+                  userLat: Double,
+                  userLng: Double,
+                  bearingDeg: Float,
+                  stepDistM: Double,
+                  maneuver: String,
+                  cosLat: Double
+              ): List<LatLng> {
+                  val out = ArrayList<LatLng>(3)
+                  out.add(LatLng(userLat, userLng))
+                  val rad = Math.toRadians(bearingDeg.toDouble())
+                  val dAhead = stepDistM.coerceIn(30.0, 145.0)
+                  val midLat = userLat + (dAhead * cos(rad)) / 111320.0
+                  val midLng = userLng + (dAhead * sin(rad)) / (111320.0 * cosLat)
+                  out.add(LatLng(midLat, midLng))
+                  val delta = maneuverIdealAngle(maneuver)
+                  if (delta != 0f && stepDistM <= 175.0) {
+                      val tRad = Math.toRadians(((bearingDeg + delta + 360f) % 360f).toDouble())
+                      out.add(
+                          LatLng(
+                              midLat + (45.0 * cos(tRad)) / 111320.0,
+                              midLng + (45.0 * sin(tRad)) / (111320.0 * cosLat)
+                          )
+                      )
+                  }
+                  return out
+              }
+
+              private fun projectOntoSegment(
+                  uLat: Double,
+                  uLng: Double,
+                  a: LatLng,
+                  b: LatLng,
+                  cosLat: Double
+              ): ProjectResult {
+                  val ax = (a.lng - uLng) * 111320.0 * cosLat
+                  val ay = (a.lat - uLat) * 111320.0
+                  val bx = (b.lng - uLng) * 111320.0 * cosLat
+                  val by = (b.lat - uLat) * 111320.0
+                  val vx = bx - ax
+                  val vy = by - ay
+                  val lenSq = vx * vx + vy * vy
+                  val t = if (lenSq > 0.01) ((-ax * vx - ay * vy) / lenSq).coerceIn(0.0, 1.0) else 0.0
+                  val qx = ax + t * vx
+                  val qy = ay + t * vy
+                  return ProjectResult(
+                      LatLng(a.lat + t * (b.lat - a.lat), a.lng + t * (b.lng - a.lng)),
+                      hypot(qx, qy)
+                  )
+              }
+
+              private fun extractTargetStreetNorm(instruction: String): String {
+                  if (instruction.isBlank()) return ""
+                  val clean = instruction.lines().firstOrNull().orEmpty().trim()
+                  val m = Regex(
+                      """(?:vào|sang|về hướng|hướng|onto|toward|towards)\s+(.+)$""",
+                      RegexOption.IGNORE_CASE
+                  ).find(clean)
+                  val rawTarget = (m?.groupValues?.getOrNull(1) ?: clean)
+                      .substringBefore("(")
+                      .substringBefore("•")
+                      .trim()
+                  return normalizeVn(rawTarget)
+              }
+
+              private fun isStreetNameMatch(roadNorm: String, targetNorm: String): Boolean {
+                  if (roadNorm.length < 3 || targetNorm.length < 3) return false
+                  if (roadNorm == targetNorm) return true
+                  val alleyRegex = Regex("""^(hem|ngo|ngach)\s+(\d+[a-z0-9/]*)""")
+                  val targetAlley = alleyRegex.find(targetNorm)?.value
+                  if (targetAlley != null) {
+                      return roadNorm.startsWith(targetAlley)
+                  }
+                  if (alleyRegex.containsMatchIn(roadNorm)) return false
+                  return roadNorm.contains(targetNorm) || targetNorm.contains(roadNorm)
+              }
+
+              private fun normalizeVn(s: String): String {
+                  if (s.isBlank()) return ""
+                  val lower = s.lowercase().replace('đ', 'd')
+                  val nfd = Normalizer.normalize(lower, Normalizer.Form.NFD)
+                  val stripped = nfd.replace(Regex("""\p{InCombiningDiacriticalMarks}+"""), "")
+                      .replace(Regex("""[^a-z0-9/\s]"""), " ")
+                      .replace(Regex("""\s+"""), " ")
+                      .trim()
+                  for (prefix in listOf("duong ", "pho ", "quoc lo ", "tinh lo ")) {
+                      if (stripped.startsWith(prefix) && !stripped.startsWith("duong so ")) {
+                          return stripped.removePrefix(prefix).trim()
+                      }
+                  }
+                  return stripped
+              }
+
+              private fun appendDistinct(list: MutableList<LatLng>, pt: LatLng) {
+                  if (list.isEmpty() || fastMeters(list.last().lat, list.last().lng, pt.lat, pt.lng) > 0.6) {
+                      list.add(pt)
+                  }
+              }
+
+              private fun fastMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+                  val dy = (lat2 - lat1) * 111320.0
+                  val dx = (lon2 - lon1) * 111320.0 * cos(Math.toRadians((lat1 + lat2) * 0.5))
+                  return sqrt(dx * dx + dy * dy)
+              }
+
+              private fun bearingDegBetween(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Float {
+                  val phi1 = Math.toRadians(lat1)
+                  val phi2 = Math.toRadians(lat2)
+                  val dLon = Math.toRadians(lon2 - lon1)
+                  val y = sin(dLon) * cos(phi2)
+                  val x = cos(phi1) * sin(phi2) - sin(phi1) * cos(phi2) * cos(dLon)
+                  return ((Math.toDegrees(atan2(y, x)) + 360.0) % 360.0).toFloat()
+              }
+
+              private fun angleDiff(a: Float, b: Float): Float {
+                  val d = abs(a - b) % 360f
+                  return if (d > 180f) 360f - d else d
+              }
+
+              private fun signedAngleDelta(fromDeg: Float, toDeg: Float): Float {
+                  var d = (toDeg - fromDeg) % 360f
+                  if (d > 180f) d -= 360f
+                  if (d < -180f) d += 360f
+                  return d
+              }
+          }
+          EOF
+
+          cat << 'EOF' > phone/src/main/java/com/motohud/phone/LinkResolver.kt
+          package com.motohud.phone
+
+          import android.content.Context
+          import android.location.Geocoder
+          import org.json.JSONArray
+          import java.net.HttpURLConnection
+          import java.net.URL
+          import java.net.URLDecoder
+          import java.net.URLEncoder
+          import java.util.Locale
+
+          object LinkResolver {
+
+              @Volatile
+              var appContext: Context? = null
+
+              fun resolveInput(rawInput: String): ResolveOutcome {
+                  val text = rawInput.trim()
+                  if (text.isBlank()) return ResolveOutcome(errorDetail = "Ô nhập đang trống")
+
+                  val urlMatch = Regex("""https?://[^\s]+""", RegexOption.IGNORE_CASE).find(text)
+                  val nonUrlText = text.replace(Regex("""https?://[^\s]+""", RegexOption.IGNORE_CASE), " ")
+                      .replace(Regex("""\s+"""), " ")
+                      .trim()
+
+                  if (urlMatch != null) {
+                      val foundUrl = urlMatch.value.trimEnd(')', ']', '.', ',', ';')
+
+                      parsePinCoordinatesFromUrl(foundUrl)?.let { pin ->
+                          val lbl = if (nonUrlText.length >= 3) nonUrlText else pin.label
+                          return ResolveOutcome(pin.copy(label = lbl))
+                      }
+
+                      val expandedUrl = followRedirectHeaders(foundUrl)
+                      parsePinCoordinatesFromUrl(expandedUrl)?.let { pin ->
+                          val lbl = if (nonUrlText.length >= 3) nonUrlText else pin.label
+                          return ResolveOutcome(pin.copy(label = lbl))
+                      }
+
+                      val candidates = listOfNotNull(
+                          extractQueryText(expandedUrl),
+                          nonUrlText.takeIf { it.length >= 3 },
+                          extractQueryText(foundUrl)
+                      ).map { it.trim() }.filter { it.length >= 3 }.distinct()
+
+                      for (q in candidates) {
+                          geocodeSmart(q)?.let { return ResolveOutcome(it) }
+                      }
+
+                      return ResolveOutcome(
+                          errorDetail = "Liên kết rút gọn này chỉ chứa mã địa điểm ẩn. Hãy bấm Bắt đầu ngay trên Google Maps hoặc nhập tên địa điểm."
+                      )
+                  }
+
+                  parseCoordinates(text)?.let { return ResolveOutcome(it) }
+
+                  val query = extractQueryText(text) ?: text
+                  val geo = geocodeSmart(query)
+                  return if (geo != null) {
+                      ResolveOutcome(geo)
+                  } else {
+                      ResolveOutcome(errorDetail = "Không tìm thấy địa chỉ '$query'.")
+                  }
+              }
+
+              private fun followRedirectHeaders(startUrl: String): String {
+                  var current = startUrl
+                  repeat(6) {
+                      var conn: HttpURLConnection? = null
+                      try {
+                          conn = (URL(current).openConnection() as HttpURLConnection).apply {
+                              instanceFollowRedirects = false
+                              connectTimeout = 7000
+                              readTimeout = 7000
+                              setRequestProperty("Accept-Language", "vi-VN,vi;q=0.9")
+                          }
+                          val code = conn.responseCode
+                          val loc = conn.getHeaderField("Location")
+                          if (code in 300..399 && !loc.isNullOrBlank()) {
+                              current = if (loc.startsWith("http", ignoreCase = true)) {
+                                  loc
+                              } else {
+                                  URL(URL(current), loc).toString()
+                              }
+                          } else {
+                              return current
+                          }
+                      } catch (_: Exception) {
+                          return current
+                      } finally {
+                          conn?.disconnect()
+                      }
+                  }
+                  return current
+              }
+
+              private fun parsePinCoordinatesFromUrl(rawUrl: String): Destination? {
+                  val decoded = safeDecode(rawUrl)
+                  val labelHint = extractQueryText(decoded)?.takeIf { !it.matches(Regex("""^-?\d+\.\d+.*""")) }
+
+                  Regex("""!3d(-?\d{1,2}\.\d{4,})!4d(-?\d{1,3}\.\d{4,})""").findAll(decoded).lastOrNull()?.let { m ->
+                      val lat = m.groupValues[1].toDoubleOrNull()
+                      val lng = m.groupValues[2].toDoubleOrNull()
+                      if (lat != null && lng != null && validCoord(lat, lng)) {
+                          return Destination(lat, lng, labelHint ?: formatCoordLabel(lat, lng))
+                      }
+                  }
+
+                  Regex("""!1d(-?\d{1,3}\.\d{4,})!2d(-?\d{1,2}\.\d{4,})""").findAll(decoded).lastOrNull()?.let { m ->
+                      val lng = m.groupValues[1].toDoubleOrNull()
+                      val lat = m.groupValues[2].toDoubleOrNull()
+                      if (lat != null && lng != null && validCoord(lat, lng)) {
+                          return Destination(lat, lng, labelHint ?: formatCoordLabel(lat, lng))
+                      }
+                  }
+
+                  Regex(
+                      """(?:[?&](?:destination|daddr|q|query|ll)=)\s*[+]?(-?\d{1,2}\.\d{4,})\s*,\s*[+]?(-?\d{1,3}\.\d{4,})""",
+                      RegexOption.IGNORE_CASE
+                  ).find(decoded)?.let { m ->
+                      val lat = m.groupValues[1].toDoubleOrNull()
+                      val lng = m.groupValues[2].toDoubleOrNull()
+                      if (lat != null && lng != null && validCoord(lat, lng)) {
+                          return Destination(lat, lng, labelHint ?: formatCoordLabel(lat, lng))
+                      }
+                  }
+
+                  Regex("""/maps/(?:place|search)/[+]?(-?\d{1,2}\.\d{4,})\s*,\s*[+]?(-?\d{1,3}\.\d{4,})""")
+                      .find(decoded)?.let { m ->
+                          val lat = m.groupValues[1].toDoubleOrNull()
+                          val lng = m.groupValues[2].toDoubleOrNull()
+                          if (lat != null && lng != null && validCoord(lat, lng)) {
+                              return Destination(lat, lng, labelHint ?: formatCoordLabel(lat, lng))
+                          }
+                      }
+
+                  Regex("""/maps/dir/[^/]+/[+]?(-?\d{1,2}\.\d{4,})\s*,\s*[+]?(-?\d{1,3}\.\d{4,})""")
+                      .find(decoded)?.let { m ->
+                          val lat = m.groupValues[1].toDoubleOrNull()
+                          val lng = m.groupValues[2].toDoubleOrNull()
+                          if (lat != null && lng != null && validCoord(lat, lng)) {
+                              return Destination(lat, lng, labelHint ?: formatCoordLabel(lat, lng))
+                          }
+                      }
+
+                  return null
+              }
+
+              fun parseCoordinates(raw: String): Destination? {
+                  if (raw.contains("http://", ignoreCase = true) || raw.contains("https://", ignoreCase = true)) {
+                      return parsePinCoordinatesFromUrl(raw)
+                  }
+                  val decoded = safeDecode(raw)
+                  val m = Regex("""(-?\d{1,2}\.\d{3,})\s*,\s*(-?\d{1,3}\.\d{3,})""").find(decoded) ?: return null
+                  val lat = m.groupValues[1].toDoubleOrNull() ?: return null
+                  val lng = m.groupValues[2].toDoubleOrNull() ?: return null
+                  return if (validCoord(lat, lng)) Destination(lat, lng, formatCoordLabel(lat, lng)) else null
+              }
+
+              private fun extractQueryText(raw: String): String? {
+                  val decoded = safeDecode(raw)
+                  val placeMatch = Regex("""/maps/place/([^/@?&]+)""").find(decoded)
+                  if (placeMatch != null) {
+                      val v = placeMatch.groupValues[1].replace("+", " ").trim()
+                      if (v.isNotBlank() && !v.startsWith("data=", ignoreCase = true)) return v
+                  }
+                  val dirMatch = Regex("""/maps/dir/[^/]+/([^/@?&]+)""").find(decoded)
+                  if (dirMatch != null) {
+                      val v = dirMatch.groupValues[1].replace("+", " ").trim()
+                      if (v.isNotBlank() && !v.startsWith("data=", ignoreCase = true) && !v.matches(Regex("""^-?\d+\.\d+.*"""))) {
+                          return v
+                      }
+                  }
+                  val qMatch = Regex("""[?&](?:q|query|destination|daddr)=([^&]+)""", RegexOption.IGNORE_CASE).find(decoded)
+                  if (qMatch != null) {
+                      val v = qMatch.groupValues[1].replace("+", " ").trim()
+                      if (v.isNotBlank() && !v.matches(Regex("""^-?\d+\.\d+\s*,\s*-?\d+\.\d+$"""))) return v
+                  }
+                  return null
+              }
+
+              private fun geocodeSmart(query: String): Destination? {
+                  val clean = query.trim()
+                  if (clean.isBlank()) return null
+                  geocodeWithAndroid(clean)?.let { return it }
+                  return geocodeWithNominatim(clean)
+              }
+
+              @Suppress("DEPRECATION")
+              private fun geocodeWithAndroid(query: String): Destination? {
+                  val ctx = appContext ?: return null
+                  if (!Geocoder.isPresent()) return null
+                  return try {
+                      val geocoder = Geocoder(ctx, Locale("vi", "VN"))
+                      val results = geocoder.getFromLocationName(query, 4) ?: return null
+                      if (results.isEmpty()) return null
+                      val best = results.firstOrNull {
+                          it.latitude in 8.0..24.0 && it.longitude in 102.0..110.5
+                      } ?: results.firstOrNull { validCoord(it.latitude, it.longitude) } ?: return null
+                      val addrLine = best.getAddressLine(0)?.split(",")?.take(2)?.joinToString(", ")?.trim()
+                      val label = if (!addrLine.isNullOrBlank()) addrLine else query
+                      Destination(best.latitude, best.longitude, label)
+                  } catch (_: Exception) {
+                      null
+                  }
+              }
+
+              private fun geocodeWithNominatim(query: String): Destination? {
+                  val encoded = URLEncoder.encode(query, "UTF-8")
+                  val url = "https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=vn&q=$encoded"
+                  var conn: HttpURLConnection? = null
+                  return try {
+                      conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                          connectTimeout = 8000
+                          readTimeout = 8000
+                          setRequestProperty("User-Agent", "MotoHUD-Rokid-VN/5.0")
+                      }
+                      val body = conn.inputStream.bufferedReader().readText()
+                      val arr = JSONArray(body)
+                      if (arr.length() == 0) return null
+                      val obj = arr.getJSONObject(0)
+                      val lat = obj.getString("lat").toDouble()
+                      val lng = obj.getString("lon").toDouble()
+                      val name = obj.optString("display_name", query).split(",").take(2).joinToString(", ")
+                      Destination(lat, lng, name)
+                  } catch (_: Exception) {
+                      null
+                  } finally {
+                      conn?.disconnect()
+                  }
+              }
+
+              private fun safeDecode(raw: String): String {
+                  return try {
+                      URLDecoder.decode(raw.replace("+", "%20"), "UTF-8")
+                  } catch (_: Exception) {
+                      raw.replace("%2C", ",", ignoreCase = true).replace("+", " ")
+                  }
+              }
+
+              private fun validCoord(lat: Double, lng: Double): Boolean {
+                  return lat in -90.0..90.0 && lng in -180.0..180.0 && (lat != 0.0 || lng != 0.0)
+              }
+
+              private fun formatCoordLabel(lat: Double, lng: Double): String {
+                  return String.format(Locale.US, "Điểm giao (%.5f, %.5f)", lat, lng)
+              }
+          }
+          EOF
 
           cat << 'EOF' > phone/src/main/java/com/motohud/phone/BtClient.kt
           package com.motohud.phone
@@ -297,8 +1090,8 @@ jobs:
                   applicationId = "com.motohud.glasses"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 7
-                  versionName = "4.3"
+                  versionCode = 8
+                  versionName = "5.0"
               }
 
               buildTypes {
@@ -599,6 +1392,147 @@ jobs:
           }
           EOF
 
+          python3 - << 'PYEOF'
+          import re
+
+          # 1. Luu dem luoi duong tren kinh (BtServer.kt)
+          p_bs = "glasses/src/main/java/com/motohud/glasses/BtServer.kt"
+          bs = open(p_bs, encoding="utf-8").read()
+          if "last_map.json" not in bs:
+              bs = bs.replace(
+                  "if (!running.compareAndSet(false, true)) return",
+                  "if (!running.compareAndSet(false, true)) return\n"
+                  "        try {\n"
+                  "            val f = java.io.File(context.filesDir, \"last_map.json\")\n"
+                  "            if (f.exists()) parseMessage(f.readText())\n"
+                  "        } catch (_: Exception) {}",
+                  1
+              )
+              bs = bs.replace(
+                  "parseMessage(line)",
+                  "if (line.contains(\"\\\"type\\\":\\\"map\\\"\")) {\n"
+                  "                    try { java.io.File(context.filesDir, \"last_map.json\").writeText(line) } catch (_: Exception) {}\n"
+                  "                }\n"
+                  "                parseMessage(line)",
+                  1
+              )
+          open(p_bs, "w", encoding="utf-8").write(bs)
+
+          # 2. Tang toc tai duong Overpass + chuyen buildLocalGuidancePath sang GraphRouteMatcher v5
+          p_sn = "phone/src/main/java/com/motohud/phone/StreetNetworkFetcher.kt"
+          sn = open(p_sn, encoding="utf-8").read()
+          if "lz4.overpass-api.de" not in sn:
+              sn = sn.replace(
+                  "private val ENDPOINTS = listOf(",
+                  "private val ENDPOINTS = listOf(\n        \"https://lz4.overpass-api.de/api/interpreter\","
+              )
+          sn = re.sub(
+              r'val query = """\[out:json\]\[timeout:\d+\];way\["highway"[^\n]*"""',
+              'val query = """[out:json][timeout:10];way["highway"](around:$radiusMeters,$latStr,$lngStr);out geom;"""',
+              sn
+          )
+          sn = re.sub(r"connectTimeout = \d+", "connectTimeout = 7000", sn)
+          sn = re.sub(r"readTimeout = \d+", "readTimeout = 10000", sn)
+          if '"footway"' not in sn:
+              sn = sn.replace(
+                  'val hw = tags?.optString("highway", "").orEmpty()',
+                  'val hw = tags?.optString("highway", "").orEmpty()\n'
+                  '            if (hw in setOf("footway", "pedestrian", "steps", "path", "cycleway", "corridor", "bridleway", "proposed", "construction", "platform")) continue'
+              )
+          sn = re.sub(
+              r"(fun buildLocalGuidancePath\s*\([^)]*\)\s*:\s*List<LatLng>\s*\{)",
+              r"\1\n        if (roads.size >= 0) return GraphRouteMatcher.buildGuidancePath(userLat, userLng, bearingDeg, stepDistM, maneuver, roads)",
+              sn,
+              count=1
+          )
+          open(p_sn, "w", encoding="utf-8").write(sn)
+
+          # 3. Ket noi La ban dien tu, GraphRouteMatcher va LinkResolver.appContext vao HudService.kt
+          p_hs = "phone/src/main/java/com/motohud/phone/HudService.kt"
+          hs = open(p_hs, encoding="utf-8").read()
+          if "compassTracker" not in hs:
+              hs = hs.replace(
+                  "private var lastKnownBearing: Float = 0f",
+                  "private var lastKnownBearing: Float = 0f\n    private var compassTracker: CompassHeadingTracker? = null",
+                  1
+              )
+              hs = hs.replace(
+                  "createNotificationChannel()",
+                  "createNotificationChannel()\n        LinkResolver.appContext = applicationContext",
+                  1
+              )
+              hs = hs.replace(
+                  "startLocationUpdates()",
+                  "startLocationUpdates()\n"
+                  "        compassTracker = CompassHeadingTracker(applicationContext) { headingDeg ->\n"
+                  "            if ((lastLocation?.speed ?: 0f) < 1.5f) {\n"
+                  "                lastKnownBearing = headingDeg\n"
+                  "            }\n"
+                  "        }.also { it.start() }",
+                  1
+              )
+              hs = hs.replace(
+                  "stopLocationUpdates()",
+                  "compassTracker?.stop()\n        compassTracker = null\n        stopLocationUpdates()",
+                  1
+              )
+              hs = hs.replace(
+                  "private fun handleGmapsTelemetry(gm: GmapsTelemetry) {\n        if (demoRunning) stopDemo()",
+                  "private fun handleGmapsTelemetry(gm: GmapsTelemetry) {\n"
+                  "        if (demoRunning) stopDemo()\n"
+                  "        GraphRouteMatcher.latestInstructionHint = gm.instruction\n"
+                  "        GraphRouteMatcher.activeFullRoutePoints = currentRoute?.points.orEmpty()",
+                  1
+              )
+          hs = re.sub(
+              r"if \(connected\) \{\s*if \(cachedRoads\.isNotEmpty\(\)\) sendRoadNetworkToGlasses\(cachedRoads\)\s*currentRoute\?\.let \{ sendRoutePointsToGlasses\(it\.points, forceWake = false\) \}\s*activeGmaps\?\.let \{ pushGmapsFrameToGlasses\(it, forceWake = true\) \}\s*\}",
+              "if (connected) {\n"
+              "                mainHandler.postDelayed({\n"
+              "                    if (cachedRoads.isNotEmpty()) {\n"
+              "                        sendRoadNetworkToGlasses(cachedRoads)\n"
+              "                    } else {\n"
+              "                        lastLocation?.let { maybeRefreshNearbyRoads(it.latitude, it.longitude, force = true) }\n"
+              "                    }\n"
+              "                    currentRoute?.let { sendRoutePointsToGlasses(it.points, forceWake = false) }\n"
+              "                    activeGmaps?.let { pushGmapsFrameToGlasses(it, forceWake = true) }\n"
+              "                }, 350L)\n"
+              "            }",
+              hs,
+              count=1
+          )
+          hs = hs.replace(
+              'updateNotification("$finalInst (${distToStep.toInt()}m) • $etaStr")',
+              'updateNotification("$finalInst (${distToStep.toInt()}m) • $etaStr")\n'
+              '        if (cachedRoads.isEmpty()) {\n'
+              '            maybeRefreshNearbyRoads(loc.latitude, loc.longitude)\n'
+              '        } else if ((System.currentTimeMillis() / 1000L) % 8L == 0L) {\n'
+              '            sendRoadNetworkToGlasses(cachedRoads)\n'
+              '        }'
+          )
+          hs = hs.replace(
+              'updateNotification("[GMaps] ${gm.instruction} (${gm.stepDistanceM.toInt()}m) • ${gm.etaText}")',
+              'updateNotification("[GMaps] ${gm.instruction} (${gm.stepDistanceM.toInt()}m) • ${gm.etaText}")\n'
+              '        if (cachedRoads.isEmpty() && (lat != 0.0 || lng != 0.0)) {\n'
+              '            maybeRefreshNearbyRoads(lat, lng)\n'
+              '        } else if (cachedRoads.isNotEmpty() && (System.currentTimeMillis() / 1000L) % 8L == 0L) {\n'
+              '            sendRoadNetworkToGlasses(cachedRoads)\n'
+              '        }'
+          )
+          open(p_hs, "w", encoding="utf-8").write(hs)
+
+          # 4. Cap nhat tieu de va phien ban MotoHUD Rokid v5 tren dien thoai
+          p_ma = "phone/src/main/java/com/motohud/phone/MainActivity.kt"
+          ma = open(p_ma, encoding="utf-8").read()
+          ma = ma.replace("MotoHUD Rokid v4", "MotoHUD Rokid v5").replace("HUD V4", "HUD V5").replace("HUD v4", "HUD v5")
+          open(p_ma, "w", encoding="utf-8").write(ma)
+
+          p_pg = "phone/build.gradle.kts"
+          pg = open(p_pg, encoding="utf-8").read()
+          pg = re.sub(r"versionCode\s*=\s*\d+", "versionCode = 8", pg)
+          pg = re.sub(r'versionName\s*=\s*"[^"]*"', 'versionName = "5.0"', pg)
+          open(p_pg, "w", encoding="utf-8").write(pg)
+          PYEOF
+
       - name: Cai dat Java 17
         uses: actions/setup-java@v4
         with:
@@ -615,13 +1549,13 @@ jobs:
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null || true
           echo "sdk.dir=$ANDROID_HOME" > local.properties
 
-      - name: Dong goi 2 file APK
+      - name: Dong goi 2 file APK v5
         run: gradle assembleDebug --no-daemon
 
-      - name: Xuat 2 file APK
+      - name: Xuat 2 file APK v5
         uses: actions/upload-artifact@v4
         with:
-          name: MotoHUD-Rokid-APKs
+          name: MotoHUD-Rokid-v5-APKs
           path: |
             phone/build/outputs/apk/debug/*.apk
             glasses/build/outputs/apk/debug/*.apk
