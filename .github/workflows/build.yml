@@ -9,641 +9,817 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Tai ma nguon
-        uses: actions/checkout@v4
+    - name: Tai ma nguon
+      uses: actions/checkout@v4
 
-      - name: Giai nen ma nguon goc
-        run: |
-          if [ -f "MotoHUD-Rokid-v4.zip" ]; then
-            unzip -o MotoHUD-Rokid-v4.zip
-          elif [ -f "MotoHUD-Rokid.zip" ]; then
-            unzip -o MotoHUD-Rokid.zip
-          fi
+    - name: Giai nen ma nguon goc
+      run: |
+        if [ -f "MotoHUD-Rokid-v4.zip" ]; then
+          unzip -o MotoHUD-Rokid-v4.zip
+        elif [ -f "MotoHUD-Rokid.zip" ]; then
+          unzip -o MotoHUD-Rokid.zip
+        fi
 
-      - name: Bo dem GitHub Cache cho ban do Offline TP.HCM va Vung Phu Can
-        uses: actions/cache@v4
-        with:
-          path: offline_cache/hcm_region_roads.bin
-          key: motohud-offline-mrd1-hcm-southeast-v2
-          save-always: true
+    - name: Cache ban do Offline Dong Nam Bo
+      uses: actions/cache@v4
+      with:
+        path: offline_cache/hcm_region_roads.bin
+        key: motohud-mrd1-hcm-se-v1
 
-      - name: Bien dich luoi duong Offline TP.HCM va Dong Nam Bo (MRD1)
-        run: |
-          mkdir -p phone/src/main/assets offline_cache
-          if [ -s "offline_cache/hcm_region_roads.bin" ]; then
-            echo "Da khoi phuc hcm_region_roads.bin tu GitHub Cache!"
-            cp -f offline_cache/hcm_region_roads.bin phone/src/main/assets/hcm_region_roads.bin
-          else
-            sudo apt-get update
-            sudo apt-get install -y osmium-tool aria2
+    - name: Bien dich luoi duong Offline TP.HCM va Vung Phu Can
+      run: |
+        mkdir -p phone/src/main/assets offline_cache
+        if [ -s "offline_cache/hcm_region_roads.bin" ]; then
+          echo "Da lay ban do Offline tu Cache!"
+          cp -f offline_cache/hcm_region_roads.bin phone/src/main/assets/hcm_region_roads.bin
+        else
+          sudo apt-get update && sudo apt-get install -y osmium-tool aria2
+          aria2c -x 8 -s 8 --retry-wait=3 -m 5 -o vn.osm.pbf https://download.geofabrik.de/asia/vietnam-latest.osm.pbf || \
+            curl -fL --retry 4 -o vn.osm.pbf https://download.geofabrik.de/asia/vietnam-latest.osm.pbf
+          osmium extract --strategy=complete_ways --bbox=106.05,10.30,107.55,11.45 vn.osm.pbf -o reg.osm.pbf --overwrite
+          rm -f vn.osm.pbf
+          osmium tags-filter reg.osm.pbf \
+            w/highway=motorway,motorway_link,trunk,trunk_link,primary,primary_link,secondary,secondary_link,tertiary,tertiary_link,unclassified,residential,living_street,service,road,path \
+            -o hw.osm.pbf --overwrite
+          rm -f reg.osm.pbf
+          osmium export hw.osm.pbf -f geojsonseq -o hw.seq --overwrite
+          rm -f hw.osm.pbf
+          python3 - << 'PYEOF'
+        import json, math, os, struct
 
-            aria2c -x 8 -s 8 --retry-wait=3 -m 5 -o vietnam.osm.pbf https://download.geofabrik.de/asia/vietnam-latest.osm.pbf || \
-              curl -fL --retry 4 --retry-delay 3 -o vietnam.osm.pbf https://download.geofabrik.de/asia/vietnam-latest.osm.pbf
+        ORIG_LAT, ORIG_LON, CELL = 10_300_000, 106_050_000, 10_000
+        ROWS, COLS = 115, 150
+        MAX_LAT, MAX_LON = ORIG_LAT + ROWS * CELL, ORIG_LON + COLS * CELL
+        HW = {
+          "motorway": 0, "motorway_link": 0, "trunk": 0, "trunk_link": 0,
+          "primary": 0, "primary_link": 0, "secondary": 0, "secondary_link": 0,
+          "tertiary": 1, "tertiary_link": 1, "residential": 2, "living_street": 2,
+          "unclassified": 2, "service": 2, "road": 2, "path": 2
+        }
 
-            osmium extract --strategy=complete_ways --bbox=106.05,10.30,107.55,11.45 vietnam.osm.pbf -o region.osm.pbf --overwrite
-            rm -f vietnam.osm.pbf
+        def dist_m(a1, o1, a2, o2):
+          return math.hypot((o2 - o1) * 111320.0 * math.cos(math.radians((a1 + a2) * 0.5)), (a2 - a1) * 111320.0)
 
-            osmium tags-filter region.osm.pbf \
-              w/highway=motorway,motorway_link,trunk,trunk_link,primary,primary_link,secondary,secondary_link,tertiary,tertiary_link,unclassified,residential,living_street,service,road,path \
-              -o highways.osm.pbf --overwrite
-            rm -f region.osm.pbf
+        def simplify(cs):
+          if len(cs) <= 2: return [(c[1], c[0]) for c in cs]
+          out = [(cs[0][1], cs[0][0])]
+          la0, lo0 = out[0]
+          for c in cs[1:-1]:
+            if dist_m(la0, lo0, c[1], c[0]) >= 4.8:
+              out.append((c[1], c[0])); la0, lo0 = c[1], c[0]
+          if dist_m(la0, lo0, cs[-1][1], cs[-1][0]) >= 0.5 or len(out) == 1:
+            out.append((cs[-1][1], cs[-1][0]))
+          return out
 
-            osmium export highways.osm.pbf -f geojsonseq -o highways.geojsonseq --overwrite
-            rm -f highways.osm.pbf
+        def subdiv(pts, lim=1400):
+          out = [pts[0]]
+          for la, lo in pts[1:]:
+            pla, plo = out[-1]
+            dla, dlo = la - pla, lo - plo
+            st = max(abs(dla), abs(dlo)) // lim + 1
+            for s in range(1, st + 1):
+              p = (pla + (dla * s) // st, plo + (dlo * s) // st)
+              if p != out[-1]: out.append(p)
+          return out
 
-            cat << 'PYEOF' > compile_mrd1.py
-          import json
-          import math
-          import os
-          import struct
+        s2id, slist = {"": 0}, [b""]
+        wblob = bytearray()
+        buckets = [[] for _ in range(ROWS * COLS)]
+        wcnt = 0
 
-          ORIGIN_LAT_E6 = 10_300_000   # 10.30 N
-          ORIGIN_LON_E6 = 106_050_000  # 106.05 E
-          CELL_DEG_E6   = 10_000       # 0.01 deg (~1.11 km)
-          N_ROWS        = 115          # 10.30 .. 11.45 N
-          N_COLS        = 150          # 106.05 .. 107.55 E
+        with open("hw.seq", "rb") as f:
+          for raw in f:
+            ln = raw.lstrip(b"\x1e").strip()
+            if not ln: continue
+            try: ft = json.loads(ln)
+            except Exception: continue
+            pr = ft.get("properties") or {}
+            hw = pr.get("highway") or ""
+            if hw not in HW or pr.get("area") == "yes": continue
+            nm = (pr.get("name") or pr.get("name:vi") or pr.get("ref") or "").strip()[:60]
+            if hw == "path":
+              nl = nm.lower()
+              ok = any(k in nl for k in ("hẻm", "hem ", "ngõ", "ngách", "đường")) or \
+                   pr.get("motorcycle") in ("yes", "designated", "permissive") or pr.get("motor_vehicle") == "yes"
+              if not ok: continue
+            gm = ft.get("geometry") or {}
+            gt, gc = gm.get("type"), gm.get("coordinates") or []
+            lines = [gc] if gt == "LineString" else (gc if gt == "MultiLineString" else ([gc[0]] if gt == "Polygon" and gc else []))
+            prio = 1 if (HW[hw] == 2 and nm) else HW[hw]
+            for cs in lines:
+              if len(cs) < 2: continue
+              sp = simplify(cs)
+              if len(sp) < 2: continue
+              if hw == "service" and not nm:
+                if sum(dist_m(sp[k][0], sp[k][1], sp[k+1][0], sp[k+1][1]) for k in range(len(sp) - 1)) < 26.0: continue
+              pe6 = subdiv([(int(round(a * 1e6)), int(round(o * 1e6))) for a, o in sp])
+              if len(pe6) < 2: continue
+              if nm not in s2id:
+                s2id[nm] = len(slist); slist.append(nm.encode("utf-8"))
+              nid = s2id[nm]
+              for idx in range(0, max(1, len(pe6) - 1), 31):
+                ch = pe6[idx : idx + 32]
+                if len(ch) < 2: continue
+                mla, xla = min(p[0] for p in ch), max(p[0] for p in ch)
+                mlo, xlo = min(p[1] for p in ch), max(p[1] for p in ch)
+                if xla < ORIG_LAT or mla >= MAX_LAT or xlo < ORIG_LON or mlo >= MAX_LON: continue
+                r0, r1 = max(0, min(ROWS - 1, (mla - ORIG_LAT) // CELL)), max(0, min(ROWS - 1, (xla - ORIG_LAT) // CELL))
+                c0, c1 = max(0, min(COLS - 1, (mlo - ORIG_LON) // CELL)), max(0, min(COLS - 1, (xlo - ORIG_LON) // CELL))
+                woff = len(wblob)
+                la0, lo0 = ch[0]
+                wblob.extend(struct.pack(">BBiii", prio, len(ch), nid, la0, lo0))
+                pla, plo = la0, lo0
+                for la, lo in ch[1:]:
+                  wblob.extend(struct.pack(">hh", la - pla, lo - plo)); pla, plo = la, lo
+                for r in range(r0, r1 + 1):
+                  rb = r * COLS
+                  for c in range(c0, c1 + 1): buckets[rb + c].append(woff)
+                wcnt += 1
 
-          MAX_LAT_E6 = ORIGIN_LAT_E6 + N_ROWS * CELL_DEG_E6
-          MAX_LON_E6 = ORIGIN_LON_E6 + N_COLS * CELL_DEG_E6
+        sblob = bytearray(struct.pack(">i", len(slist)))
+        for sb in slist: sblob.extend(struct.pack(">H", len(sb))); sblob.extend(sb)
+        soff = 36
+        woff_base = soff + len(sblob)
+        goff = woff_base + len(wblob)
+        loff_base = goff + ROWS * COLS * 8
+        ghdr, clist = bytearray(), bytearray()
+        for cw in buckets:
+          ghdr.extend(struct.pack(">ii", loff_base + len(clist), len(cw)))
+          for ro in cw: clist.extend(struct.pack(">i", woff_base + ro))
+        hdr = struct.pack(">4siiiiiiii", b"MRD1", ORIG_LAT, ORIG_LON, CELL, ROWS, COLS, soff, woff_base, goff)
+        with open("offline_cache/hcm_region_roads.bin", "wb") as out:
+          out.write(hdr); out.write(sblob); out.write(wblob); out.write(ghdr); out.write(clist)
+        print(f"MRD1 compiled: {wcnt} chunks, {os.path.getsize('offline_cache/hcm_region_roads.bin')/1e6:.2f} MB")
+        assert wcnt > 10000
+        PYEOF
+          rm -f hw.seq
+          cp -f offline_cache/hcm_region_roads.bin phone/src/main/assets/hcm_region_roads.bin
+        fi
 
-          ALLOWED_HW = {
-              "motorway": 0, "motorway_link": 0,
-              "trunk": 0, "trunk_link": 0,
-              "primary": 0, "primary_link": 0,
-              "secondary": 0, "secondary_link": 0,
-              "tertiary": 1, "tertiary_link": 1,
-              "residential": 2, "living_street": 2,
-              "unclassified": 2, "service": 2, "road": 2,
-              "path": 2,
+    - name: Ghep v5_HudView.kt, v53_TurboPhone.kt va toi uu Bluetooth v5.3
+      run: |
+        V5_HUD=$(find . -maxdepth 2 -iname "v5_HudView*" | head -n 1 || true)
+        V53_PHONE=$(find . -maxdepth 2 -iname "v53_TurboPhone*" | head -n 1 || true)
+        if [ -z "$V5_HUD" ] || [ -z "$V53_PHONE" ]; then
+          echo "Loi: Thieu v5_HudView.kt hoac v53_TurboPhone.kt!"
+          exit 1
+        fi
+        cp -f "$V5_HUD" glasses/src/main/java/com/motohud/glasses/HudView.kt
+        cp -f "$V53_PHONE" phone/src/main/java/com/motohud/phone/TurboOfflineEngine.kt
+
+        cat << 'EOF' > glasses/src/main/res/values/styles.xml
+        <?xml version="1.0" encoding="utf-8"?>
+        <resources xmlns:tools="http://schemas.android.com/tools">
+          <style name="Theme.MotoHudGlasses" parent="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+            <item name="android:windowBackground">@android:color/black</item>
+            <item name="android:colorBackground">@android:color/black</item>
+            <item name="android:windowIsTranslucent">false</item>
+            <item name="android:backgroundDimEnabled">false</item>
+            <item name="android:windowShowWallpaper">false</item>
+            <item name="android:windowContentOverlay">@null</item>
+            <item name="android:windowAnimationStyle">@null</item>
+            <item name="android:windowFullscreen">true</item>
+            <item name="android:defaultFocusHighlightEnabled" tools:targetApi="o">false</item>
+            <item name="android:colorControlHighlight">@android:color/transparent</item>
+            <item name="android:forceDarkAllowed" tools:targetApi="q">false</item>
+          </style>
+        </resources>
+        EOF
+
+        cat << 'EOF' > glasses/src/main/java/com/motohud/glasses/HudActivity.kt
+        package com.motohud.glasses
+
+        import android.Manifest
+        import android.app.Activity
+        import android.content.Intent
+        import android.content.pm.PackageManager
+        import android.graphics.Color
+        import android.graphics.PixelFormat
+        import android.graphics.drawable.ColorDrawable
+        import android.os.Build
+        import android.os.Bundle
+        import android.os.Handler
+        import android.os.Looper
+        import android.view.KeyEvent
+        import android.view.MotionEvent
+        import android.view.View
+        import android.view.ViewGroup
+        import android.view.Window
+        import android.view.WindowManager
+        import android.widget.FrameLayout
+        import androidx.core.content.ContextCompat
+
+        class HudActivity : Activity() {
+          private lateinit var hudView: HudView
+          private var askedPerms = false
+          private val uiHandler = Handler(Looper.getMainLooper())
+          private val clockTick = object : Runnable {
+            override fun run() {
+              if (!HudBus.current.standby) hudView.invalidate()
+              uiHandler.postDelayed(this, 5000L)
+            }
           }
 
-          def fast_m(lat1, lon1, lat2, lon2):
-              dy = (lat2 - lat1) * 111320.0
-              dx = (lon2 - lon1) * 111320.0 * math.cos(math.radians((lat1 + lat2) * 0.5))
-              return math.hypot(dx, dy)
+          override fun onCreate(savedInstanceState: Bundle?) {
+            requestWindowFeature(Window.FEATURE_NO_TITLE)
+            super.onCreate(savedInstanceState)
+            window.setFormat(PixelFormat.RGB_565)
+            window.setBackgroundDrawable(ColorDrawable(Color.BLACK))
+            window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND or WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.decorView.isForceDarkAllowed = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) { setShowWhenLocked(true); setTurnScreenOn(true) }
+            hudView = HudView(this).apply {
+              setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+              setBackgroundColor(Color.BLACK)
+            }
+            val root = FrameLayout(this).apply {
+              setBackgroundColor(Color.BLACK); foreground = null
+              descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+              addView(hudView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+            }
+            setContentView(root)
+            disableFocusRecursively(window.decorView)
+            hideSystemBars()
+            HudBus.listener = { s -> runOnUiThread { applyStandbyWindowFlags(s.standby); hudView.updateState(s) } }
+            applyStandbyWindowFlags(HudBus.current.standby); hudView.updateState(HudBus.current)
+          }
 
-          def simplify_coords(coords, min_step_m=4.8):
-              if len(coords) <= 2:
-                  return [(c[1], c[0]) for c in coords]
-              out = [(coords[0][1], coords[0][0])]
-              last_lat, last_lon = out[0]
-              for i in range(1, len(coords) - 1):
-                  la, lo = coords[i][1], coords[i][0]
-                  if fast_m(last_lat, last_lon, la, lo) >= min_step_m:
-                      out.append((la, lo))
-                      last_lat, last_lon = la, lo
-              end_la, end_lo = coords[-1][1], coords[-1][0]
-              if fast_m(last_lat, last_lon, end_la, end_lo) >= 0.5 or len(out) == 1:
-                  out.append((end_la, end_lo))
-              return out
+          private fun disableFocusRecursively(v: View?) {
+            if (v == null) return
+            v.isFocusable = false; v.isFocusableInTouchMode = false; v.isClickable = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) v.defaultFocusHighlightEnabled = false
+            if (v is ViewGroup) {
+              v.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+              for (i in 0 until v.childCount) disableFocusRecursively(v.getChildAt(i))
+            }
+            v.clearFocus()
+          }
 
-          def subdivide_segments(pts_e6, max_delta=1400):
-              out = [pts_e6[0]]
-              for la, lo in pts_e6[1:]:
-                  pla, plo = out[-1]
-                  dla = la - pla
-                  dlo = lo - plo
-                  steps = max(abs(dla), abs(dlo)) // max_delta + 1
-                  if steps == 1:
-                      if dla != 0 or dlo != 0:
-                          out.append((la, lo))
-                  else:
-                      for s in range(1, steps + 1):
-                          out.append((pla + (dla * s) // steps, plo + (dlo * s) // steps))
-              return out
+          override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+            if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) { HudBus.toggleStandbyLocal(); return true }
+            return super.onKeyDown(keyCode, event)
+          }
 
-          def split_chunks(pts_e6, max_pts=32):
-              if len(pts_e6) <= max_pts:
-                  return [pts_e6]
-              chunks = []
-              i = 0
-              step = max_pts - 1
-              while i < len(pts_e6) - 1:
-                  chunk = pts_e6[i : i + max_pts]
-                  if len(chunk) >= 2:
-                      chunks.append(chunk)
-                  i += step
-              return chunks
+          override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {
+            if (ev?.action == MotionEvent.ACTION_UP) { HudBus.toggleStandbyLocal(); return true }
+            return super.dispatchTouchEvent(ev)
+          }
 
-          string_to_id = {"": 0}
-          strings_list = [b""]
-          ways_blob = bytearray()
-          total_cells = N_ROWS * N_COLS
-          grid_buckets = [[] for _ in range(total_cells)]
-          way_count = 0
+          private fun applyStandbyWindowFlags(standby: Boolean) {
+            val lp = window.attributes; lp.dimAmount = 0f
+            if (standby) {
+              window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); lp.screenBrightness = 0.01f
+            } else {
+              window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+              lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            }
+            window.attributes = lp
+          }
 
-          with open("highways.geojsonseq", "rb") as f:
-              for raw_line in f:
-                  line = raw_line.lstrip(b"\x1e").strip()
-                  if not line:
-                      continue
-                  try:
-                      feat = json.loads(line)
-                  except Exception:
-                      continue
+          private fun checkAndStartService() {
+            val needed = mutableListOf<String>()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+              if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) needed.add(Manifest.permission.BLUETOOTH_CONNECT)
+              if (checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED) needed.add(Manifest.permission.BLUETOOTH_SCAN)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+              needed.add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            if (needed.isNotEmpty() && !askedPerms) { askedPerms = true; requestPermissions(needed.toTypedArray(), 200); return }
+            val svc = Intent(this, GlassesBtService::class.java)
+            try { ContextCompat.startForegroundService(this, svc) } catch (_: Exception) { try { startService(svc) } catch (_: Exception) {} }
+          }
 
-                  props = feat.get("properties") or {}
-                  hw = props.get("highway") or ""
-                  if hw not in ALLOWED_HW or props.get("area") == "yes":
-                      continue
+          override fun onResume() {
+            super.onResume()
+            disableFocusRecursively(window.decorView); hideSystemBars(); checkAndStartService()
+            HudBus.listener = { s -> runOnUiThread { applyStandbyWindowFlags(s.standby); hudView.updateState(s) } }
+            applyStandbyWindowFlags(HudBus.current.standby); hudView.updateState(HudBus.current)
+            uiHandler.postDelayed(clockTick, 5000L)
+          }
 
-                  raw_name = (props.get("name") or props.get("name:vi") or props.get("ref") or "").strip()
-                  name = raw_name[:60]
+          override fun onPause() { super.onPause(); uiHandler.removeCallbacks(clockTick) }
+          override fun onDestroy() { uiHandler.removeCallbacks(clockTick); HudBus.listener = null; super.onDestroy() }
 
-                  if hw == "path":
-                      nl = name.lower()
-                      is_alley = ("hẻm" in nl or "hem " in nl or "ngõ" in nl or "ngách" in nl or "đường" in nl)
-                      moto_ok = props.get("motorcycle") in ("yes", "designated", "permissive") or props.get("motor_vehicle") == "yes"
-                      if not (is_alley or moto_ok):
-                          continue
+          @Suppress("DEPRECATION")
+          private fun hideSystemBars() {
+            window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+              or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+              or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_LAYOUT_STABLE)
+          }
+        }
+        EOF
 
-                  geom = feat.get("geometry") or {}
-                  gtype = geom.get("type")
-                  raw_lines = []
-                  if gtype == "LineString":
-                      raw_lines.append(geom.get("coordinates") or [])
-                  elif gtype == "MultiLineString":
-                      raw_lines.extend(geom.get("coordinates") or [])
-                  elif gtype == "Polygon":
-                      rings = geom.get("coordinates") or []
-                      if rings:
-                          raw_lines.append(rings[0])
-                  else:
-                      continue
+        cat << 'EOF' > phone/src/main/java/com/motohud/phone/LinkResolver.kt
+        package com.motohud.phone
 
-                  base_prio = ALLOWED_HW[hw]
-                  prio = 1 if (base_prio == 2 and name) else base_prio
+        import android.content.Context
+        import android.location.Geocoder
+        import org.json.JSONArray
+        import java.net.HttpURLConnection
+        import java.net.URL
+        import java.net.URLDecoder
+        import java.net.URLEncoder
+        import java.util.Locale
 
-                  for coords in raw_lines:
-                      if len(coords) < 2:
-                          continue
-                      simp = simplify_coords(coords, 4.8)
-                      if len(simp) < 2:
-                          continue
-                      if hw == "service" and not name:
-                          plen = sum(fast_m(simp[k][0], simp[k][1], simp[k+1][0], simp[k+1][1]) for k in range(len(simp) - 1))
-                          if plen < 26.0:
-                              continue
+        object LinkResolver {
+          @Volatile var appContext: Context? = null
 
-                      pts_e6 = [(int(round(la * 1_000_000)), int(round(lo * 1_000_000))) for la, lo in simp]
-                      pts_e6 = subdivide_segments(pts_e6, 1400)
-                      if len(pts_e6) < 2:
-                          continue
+          fun resolveInput(rawInput: String): ResolveOutcome {
+            val text = rawInput.trim()
+            if (text.isBlank()) return ResolveOutcome(errorDetail = "Ô nhập đang trống")
+            val urlM = Regex("""https?://[^\s]+""", RegexOption.IGNORE_CASE).find(text)
+            val nonUrl = text.replace(Regex("""https?://[^\s]+""", RegexOption.IGNORE_CASE), " ").replace(Regex("""\s+"""), " ").trim()
+            if (urlM != null) {
+              val u0 = urlM.value.trimEnd(')', ']', '.', ',', ';')
+              parsePin(u0)?.let { return ResolveOutcome(it.copy(label = if (nonUrl.length >= 3) nonUrl else it.label)) }
+              val u1 = followRedirects(u0)
+              parsePin(u1)?.let { return ResolveOutcome(it.copy(label = if (nonUrl.length >= 3) nonUrl else it.label)) }
+              val cands = listOfNotNull(extractQuery(u1), nonUrl.takeIf { it.length >= 3 }, extractQuery(u0)).map { it.trim() }.filter { it.length >= 3 }.distinct()
+              for (q in cands) geocodeSmart(q)?.let { return ResolveOutcome(it) }
+              return ResolveOutcome(errorDetail = "Link rút gọn chỉ chứa mã ẩn. Hãy bấm Bắt đầu trên Google Maps hoặc nhập tên địa điểm.")
+            }
+            parseCoordinates(text)?.let { return ResolveOutcome(it) }
+            val q = extractQuery(text) ?: text
+            return geocodeSmart(q)?.let { ResolveOutcome(it) } ?: ResolveOutcome(errorDetail = "Không tìm thấy địa chỉ '$q'.")
+          }
 
-                      if name not in string_to_id:
-                          string_to_id[name] = len(strings_list)
-                          strings_list.append(name.encode("utf-8"))
-                      name_id = string_to_id[name]
+          private fun followRedirects(startUrl: String): String {
+            var cur = startUrl
+            repeat(6) {
+              var conn: HttpURLConnection? = null
+              try {
+                conn = (URL(cur).openConnection() as HttpURLConnection).apply {
+                  instanceFollowRedirects = false; connectTimeout = 7000; readTimeout = 7000
+                  setRequestProperty("Accept-Language", "vi-VN,vi;q=0.9")
+                }
+                val code = conn.responseCode; val loc = conn.getHeaderField("Location")
+                if (code in 300..399 && !loc.isNullOrBlank()) {
+                  cur = if (loc.startsWith("http", true)) loc else URL(URL(cur), loc).toString()
+                } else return cur
+              } catch (_: Exception) { return cur } finally { conn?.disconnect() }
+            }
+            return cur
+          }
 
-                      for chunk in split_chunks(pts_e6, 32):
-                          min_la = min(p[0] for p in chunk)
-                          max_la = max(p[0] for p in chunk)
-                          min_lo = min(p[1] for p in chunk)
-                          max_lo = max(p[1] for p in chunk)
-                          if max_la < ORIGIN_LAT_E6 or min_la >= MAX_LAT_E6 or max_lo < ORIGIN_LON_E6 or min_lo >= MAX_LON_E6:
-                              continue
-
-                          r0 = max(0, min(N_ROWS - 1, (min_la - ORIGIN_LAT_E6) // CELL_DEG_E6))
-                          r1 = max(0, min(N_ROWS - 1, (max_la - ORIGIN_LAT_E6) // CELL_DEG_E6))
-                          c0 = max(0, min(N_COLS - 1, (min_lo - ORIGIN_LON_E6) // CELL_DEG_E6))
-                          c1 = max(0, min(N_COLS - 1, (max_lo - ORIGIN_LON_E6) // CELL_DEG_E6))
-
-                          way_rel_offset = len(ways_blob)
-                          la0, lo0 = chunk[0]
-                          ways_blob.extend(struct.pack(">BBiii", prio, len(chunk), name_id, la0, lo0))
-                          pla, plo = la0, lo0
-                          for la, lo in chunk[1:]:
-                              ways_blob.extend(struct.pack(">hh", la - pla, lo - plo))
-                              pla, plo = la, lo
-
-                          for r in range(r0, r1 + 1):
-                              row_base = r * N_COLS
-                              for c in range(c0, c1 + 1):
-                                  grid_buckets[row_base + c].append(way_rel_offset)
-                          way_count += 1
-
-          str_blob = bytearray()
-          str_blob.extend(struct.pack(">i", len(strings_list)))
-          for sb in strings_list:
-              str_blob.extend(struct.pack(">H", len(sb)))
-              str_blob.extend(sb)
-
-          header_size = 36
-          string_table_offset = header_size
-          ways_blob_offset = string_table_offset + len(str_blob)
-          grid_index_offset = ways_blob_offset + len(ways_blob)
-
-          lists_start_offset = grid_index_offset + total_cells * 8
-          grid_header_blob = bytearray()
-          cell_lists_blob = bytearray()
-
-          for cell_ways in grid_buckets:
-              abs_list_off = lists_start_offset + len(cell_lists_blob)
-              grid_header_blob.extend(struct.pack(">ii", abs_list_off, len(cell_ways)))
-              for rel_off in cell_ways:
-                  cell_lists_blob.extend(struct.pack(">i", ways_blob_offset + rel_off))
-
-          header = struct.pack(
-              ">4siiiiiiii",
-              b"MRD1",
-              ORIGIN_LAT_E6,
-              ORIGIN_LON_E6,
-              CELL_DEG_E6,
-              N_ROWS,
-              N_COLS,
-              string_table_offset,
-              ways_blob_offset,
-              grid_index_offset,
-          )
-
-          out_path = "offline_cache/hcm_region_roads.bin"
-          with open(out_path, "wb") as out_f:
-              out_f.write(header)
-              out_f.write(str_blob)
-              out_f.write(ways_blob)
-              out_f.write(grid_header_blob)
-              out_f.write(cell_lists_blob)
-
-          mb = os.path.getsize(out_path) / (1024.0 * 1024.0)
-          print(f"MRD1 compiled: {way_count} chunks, {len(strings_list)} names, {mb:.2f} MB")
-          assert way_count > 10000, "Too few road chunks extracted!"
-          PYEOF
-            python3 compile_mrd1.py
-            rm -f compile_mrd1.py highways.geojsonseq
-            cp -f offline_cache/hcm_region_roads.bin phone/src/main/assets/hcm_region_roads.bin
-          fi
-          ls -lh phone/src/main/assets/hcm_region_roads.bin
-
-      - name: Toi uu toc do v5_HudView.kt khong phu thuoc khoang trang YAML
-        run: |
-          V5_HUD=$(find . -maxdepth 2 -iname "v5_HudView*" | head -n 1 || true)
-          if [ -z "$V5_HUD" ]; then
-            echo "Loi: Chua tim thay v5_HudView.kt tren kho GitHub!"
-            exit 1
-          fi
-          cp -f "$V5_HUD" glasses/src/main/java/com/motohud/glasses/HudView.kt
-
-          cat << 'PYEOF' > patch_hudview.py
-          import re
-
-          p_hv = "glasses/src/main/java/com/motohud/glasses/HudView.kt"
-          hv = open(p_hv, encoding="utf-8").read().replace("\r\n", "\n")
-
-          if "import android.graphics.Bitmap" not in hv:
-              hv = hv.replace("import android.graphics.Canvas", "import android.graphics.Bitmap\nimport android.graphics.Canvas", 1)
-
-          hv = re.sub(
-              r"(road(?:Casing|HollowCore)Paint\s*=\s*Paint\(Paint\.ANTI_ALIAS_FLAG\)\.apply\s*\{[^}]*?)strokeCap\s*=\s*Paint\.Cap\.ROUND\s+strokeJoin\s*=\s*Paint\.Join\.ROUND",
-              r"\1strokeCap = Paint.Cap.BUTT\n        strokeJoin = Paint.Join.MITER",
-              hv
-          )
-          if "vignetteBmp" not in hv:
-              hv = hv.replace(
-                  "private var cachedVigBottom = -1f",
-                  "private var cachedVigBottom = -1f\n    private var vignetteBmp: Bitmap? = null\n    private var cachedBmpW = 0\n    private var cachedBmpH = 0"
-              )
-
-          hv = re.sub(
-              r"if\s*\(state\.navigating\s*&&\s*hasCoords\s*&&\s*\(state\.roads\.isNotEmpty\(\)\s*\|\|\s*state\.routePoints\.size\s*>=\s*2\)\)\s*\{",
-              "if (state.navigating) {",
-              hv
-          )
-
-          ribbon_repl = "\n".join([
-              "                val aheadBounds = RectF()",
-              "                aheadPath.computeBounds(aheadBounds, true)",
-              "                val visibleAheadH = cy - aheadBounds.top",
-              "                if (aheadPath.isEmpty || visibleAheadH < 20f * s) {",
-              "                    aheadPath.rewind()",
-              "                    val dMain = (if (state.stepDistanceMeters > 5.0) state.stepDistanceMeters else 140.0).coerceIn(42.0, 155.0)",
-              "                    val pStart = projectMeters(0.0, 0.0)",
-              "                    val pTurn = projectMeters(0.0, dMain)",
-              "                    aheadPath.moveTo(pStart.first, pStart.second)",
-              "                    aheadPath.lineTo(pTurn.first, pTurn.second)",
-              "                    val turnAng = when (state.maneuver) {",
-              "                        \"left\", \"sharp left\" -> -86.0",
-              "                        \"right\", \"sharp right\" -> 86.0",
-              "                        \"slight left\" -> -42.0",
-              "                        \"slight right\" -> 42.0",
-              "                        \"uturn\" -> -168.0",
-              "                        else -> 0.0",
-              "                    }",
-              "                    if (turnAng != 0.0 && state.stepDistanceMeters in 1.0..185.0) {",
-              "                        val tr = Math.toRadians(turnAng)",
-              "                        val pBranch = projectMeters(sin(tr) * 48.0, dMain + cos(tr) * 48.0)",
-              "                        aheadPath.lineTo(pBranch.first, pBranch.second)",
-              "                    }",
-              "                }",
-              "                ribbonBodyPaint.strokeWidth = 6.4f * s",
-              "                ribbonCorePaint.strokeWidth = 2.5f * s",
-              "                canvas.drawPath(aheadPath, ribbonBodyPaint)",
-              "                canvas.drawPath(aheadPath, ribbonCorePaint)",
-              "            } else {",
-              "                val fbPath = Path()",
-              "                val dMain = (if (state.stepDistanceMeters > 5.0) state.stepDistanceMeters else 140.0).coerceIn(42.0, 155.0)",
-              "                val pStart = projectMeters(0.0, 0.0)",
-              "                val pTurn = projectMeters(0.0, dMain)",
-              "                fbPath.moveTo(pStart.first, pStart.second)",
-              "                fbPath.lineTo(pTurn.first, pTurn.second)",
-              "                val turnAng = when (state.maneuver) {",
-              "                    \"left\", \"sharp left\" -> -86.0",
-              "                    \"right\", \"sharp right\" -> 86.0",
-              "                    \"slight left\" -> -42.0",
-              "                    \"slight right\" -> 42.0",
-              "                    \"uturn\" -> -168.0",
-              "                    else -> 0.0",
-              "                }",
-              "                if (turnAng != 0.0 && state.stepDistanceMeters in 1.0..185.0) {",
-              "                    val tr = Math.toRadians(turnAng)",
-              "                    val pBranch = projectMeters(sin(tr) * 48.0, dMain + cos(tr) * 48.0)",
-              "                    fbPath.lineTo(pBranch.first, pBranch.second)",
-              "                }",
-              "                ribbonBodyPaint.strokeWidth = 6.4f * s",
-              "                ribbonCorePaint.strokeWidth = 2.5f * s",
-              "                canvas.drawPath(fbPath, ribbonBodyPaint)",
-              "                canvas.drawPath(fbPath, ribbonCorePaint)",
-              "            }"
-          ])
-
-          hv, n_rib = re.subn(
-              r"[ \t]*if\s*\(!aheadPath\.isEmpty\)\s*\{\s*ribbonHaloPaint\.strokeWidth.*?canvas\.drawPath\(aheadPath,\s*ribbonCorePaint\)\s*\}\s*\}",
-              ribbon_repl,
-              hv,
-              count=1,
-              flags=re.DOTALL
-          )
-          assert n_rib == 1, f"Ribbon regex count={n_rib}"
-
-          vig_repl = "\n".join([
-              "            val bwInt = boxW.toInt().coerceAtLeast(16)",
-              "            val bhInt = boxH.toInt().coerceAtLeast(16)",
-              "            if (vignetteBmp == null || cachedBmpW != bwInt || cachedBmpH != bhInt) {",
-              "                cachedBmpW = bwInt",
-              "                cachedBmpH = bhInt",
-              "                vignetteBmp?.recycle()",
-              "                val bmp = Bitmap.createBitmap(bwInt, bhInt, Bitmap.Config.ARGB_8888)",
-              "                val bc = Canvas(bmp)",
-              "                vignetteMatrix.reset()",
-              "                vignetteMatrix.setScale(bwInt * 0.50f, bhInt * 0.50f)",
-              "                vignetteMatrix.postTranslate(bwInt * 0.50f, bhInt * 0.52f)",
-              "                unitRadialGradient.setLocalMatrix(vignetteMatrix)",
-              "                bc.drawRect(0f, 0f, bwInt.toFloat(), bhInt.toFloat(), vignettePaint)",
-              "                vignetteBmp = bmp",
-              "            }",
-              "            vignetteBmp?.let { canvas.drawBitmap(it, boxLeft, boxTop, null) }"
-          ])
-
-          hv, n_vig = re.subn(
-              r"[ \t]*if\s*\(cachedVigLeft\s*!=\s*boxLeft.*?canvas\.drawRect\(boxLeft,\s*boxTop,\s*boxRight,\s*boxBottom,\s*vignettePaint\)",
-              vig_repl,
-              hv,
-              count=1,
-              flags=re.DOTALL
-          )
-          assert n_vig == 1, f"Vignette regex count={n_vig}"
-
-          hv = hv.replace("MotoHUD v5", "MotoHUD v5.3")
-          open(p_hv, "w", encoding="utf-8").write(hv)
-          PYEOF
-          python3 patch_hudview.py
-          rm -f patch_hudview.py
-
-      - name: Nap OfflineRoadDb mmap, Turbo Engine, LinkResolver va Atomic BT v5.3
-        run: |
-          cat << 'EOF' > phone/src/main/java/com/motohud/phone/OfflineRoadDb.kt
-          package com.motohud.phone
-
-          import android.content.Context
-          import java.io.File
-          import java.io.FileOutputStream
-          import java.io.RandomAccessFile
-          import java.nio.ByteOrder
-          import java.nio.MappedByteBuffer
-          import java.nio.channels.FileChannel
-          import java.util.concurrent.Executors
-          import kotlin.math.cos
-          import kotlin.math.hypot
-          import kotlin.math.max
-          import kotlin.math.min
-
-          object OfflineRoadDb {
-
-              @Volatile
-              var appContext: Context? = null
-
-              private val loadLock = Any()
-              private val initExecutor = Executors.newSingleThreadExecutor()
-
-              @Volatile
-              private var initialized = false
-              @Volatile
-              private var loadFailed = false
-              @Volatile
-              private var mappedBuf: MappedByteBuffer? = null
-              @Volatile
-              private var namesTable: Array<String> = emptyArray()
-
-              private var originLatE6 = 0
-              private var originLonE6 = 0
-              private var cellDegE6 = 10_000
-              private var nRows = 0
-              private var nCols = 0
-              private var gridIndexOffset = 0
-
-              fun initAsync(context: Context) {
-                  appContext = context.applicationContext
-                  if (initialized || loadFailed) return
-                  initExecutor.execute {
-                      ensureLoaded(appContext)
-                  }
+          private fun parsePin(rawUrl: String): Destination? {
+            val dec = safeDec(rawUrl)
+            val hint = extractQuery(dec)?.takeIf { !it.matches(Regex("""^-?\d+\.\d+.*""")) }
+            Regex("""!3d(-?\d{1,2}\.\d{4,})!4d(-?\d{1,3}\.\d{4,})""").findAll(dec).lastOrNull()?.let { m ->
+              val la = m.groupValues[1].toDoubleOrNull(); val lo = m.groupValues[2].toDoubleOrNull()
+              if (la != null && lo != null && valid(la, lo)) return Destination(la, lo, hint ?: fmt(la, lo))
+            }
+            Regex("""!1d(-?\d{1,3}\.\d{4,})!2d(-?\d{1,2}\.\d{4,})""").findAll(dec).lastOrNull()?.let { m ->
+              val lo = m.groupValues[1].toDoubleOrNull(); val la = m.groupValues[2].toDoubleOrNull()
+              if (la != null && lo != null && valid(la, lo)) return Destination(la, lo, hint ?: fmt(la, lo))
+            }
+            for (rx in listOf(
+              Regex("""[?&](?:destination|daddr|q|query|ll)=\s*[+]?(-?\d{1,2}\.\d{4,})\s*,\s*[+]?(-?\d{1,3}\.\d{4,})""", RegexOption.IGNORE_CASE),
+              Regex("""/maps/(?:place|search)/[+]?(-?\d{1,2}\.\d{4,})\s*,\s*[+]?(-?\d{1,3}\.\d{4,})"""),
+              Regex("""/maps/dir/[^/]+/[+]?(-?\d{1,2}\.\d{4,})\s*,\s*[+]?(-?\d{1,3}\.\d{4,})""")
+            )) {
+              rx.find(dec)?.let { m ->
+                val la = m.groupValues[1].toDoubleOrNull(); val lo = m.groupValues[2].toDoubleOrNull()
+                if (la != null && lo != null && valid(la, lo)) return Destination(la, lo, hint ?: fmt(la, lo))
               }
+            }
+            return null
+          }
 
-              private fun ensureLoaded(ctx: Context?): Boolean {
-                  if (initialized) return true
-                  if (loadFailed || ctx == null) return false
+          fun parseCoordinates(raw: String): Destination? {
+            if (raw.contains("http://", true) || raw.contains("https://", true)) return parsePin(raw)
+            val m = Regex("""(-?\d{1,2}\.\d{3,})\s*,\s*(-?\d{1,3}\.\d{3,})""").find(safeDec(raw)) ?: return null
+            val la = m.groupValues[1].toDoubleOrNull() ?: return null
+            val lo = m.groupValues[2].toDoubleOrNull() ?: return null
+            return if (valid(la, lo)) Destination(la, lo, fmt(la, lo)) else null
+          }
 
-                  synchronized(loadLock) {
-                      if (initialized) return true
-                      if (loadFailed) return false
-                      return try {
-                          val outFile = File(ctx.filesDir, "hcm_region_roads_v53.bin")
-                          if (!outFile.exists() || outFile.length() < 4096L) {
-                              val tmpFile = File(ctx.filesDir, "hcm_region_roads_v53.tmp")
-                              ctx.assets.open("hcm_region_roads.bin").use { input ->
-                                  FileOutputStream(tmpFile).use { output ->
-                                      val buffer = ByteArray(131072)
-                                      while (true) {
-                                          val read = input.read(buffer)
-                                          if (read <= 0) break
-                                          output.write(buffer, 0, read)
-                                      }
-                                      output.flush()
-                                  }
-                              }
-                              if (outFile.exists()) outFile.delete()
-                              tmpFile.renameTo(outFile)
-                          }
+          private fun extractQuery(raw: String): String? {
+            val dec = safeDec(raw)
+            Regex("""/maps/place/([^/@?&]+)""").find(dec)?.groupValues?.get(1)?.replace("+", " ")?.trim()
+              ?.takeIf { it.isNotBlank() && !it.startsWith("data=", true) }?.let { return it }
+            Regex("""/maps/dir/[^/]+/([^/@?&]+)""").find(dec)?.groupValues?.get(1)?.replace("+", " ")?.trim()
+              ?.takeIf { it.isNotBlank() && !it.startsWith("data=", true) && !it.matches(Regex("""^-?\d+\.\d+.*""")) }?.let { return it }
+            Regex("""[?&](?:q|query|destination|daddr)=([^&]+)""", RegexOption.IGNORE_CASE).find(dec)?.groupValues?.get(1)?.replace("+", " ")?.trim()
+              ?.takeIf { it.isNotBlank() && !it.matches(Regex("""^-?\d+\.\d+\s*,\s*-?\d+\.\d+$""")) }?.let { return it }
+            return null
+          }
 
-                          val mb: MappedByteBuffer = RandomAccessFile(outFile, "r").use { raf ->
-                              raf.channel.use { ch ->
-                                  ch.map(FileChannel.MapMode.READ_ONLY, 0L, ch.size())
-                              }
-                          }
-                          mb.order(ByteOrder.BIG_ENDIAN)
-
-                          val m0 = mb.get(0).toInt() and 0xFF
-                          val m1 = mb.get(1).toInt() and 0xFF
-                          val m2 = mb.get(2).toInt() and 0xFF
-                          val m3 = mb.get(3).toInt() and 0xFF
-                          if (m0 != 0x4D || m1 != 0x52 || m2 != 0x44 || m3 != 0x31) {
-                              loadFailed = true
-                              return false
-                          }
-
-                          originLatE6 = mb.getInt(4)
-                          originLonE6 = mb.getInt(8)
-                          cellDegE6 = mb.getInt(12).coerceAtLeast(1000)
-                          nRows = mb.getInt(16)
-                          nCols = mb.getInt(20)
-                          val strTableOff = mb.getInt(24)
-                          gridIndexOffset = mb.getInt(32)
-
-                          val sb = mb.duplicate().apply {
-                              order(ByteOrder.BIG_ENDIAN)
-                              position(strTableOff)
-                          }
-                          val numStrs = sb.int
-                          val arr = Array(numStrs) { "" }
-                          var scratch = ByteArray(256)
-                          for (i in 0 until numStrs) {
-                              val slen = sb.short.toInt() and 0xFFFF
-                              if (slen > 0) {
-                                  if (slen > scratch.size) scratch = ByteArray(slen)
-                                  sb.get(scratch, 0, slen)
-                                  arr[i] = String(scratch, 0, slen, Charsets.UTF_8)
-                              }
-                          }
-
-                          namesTable = arr
-                          mappedBuf = mb
-                          initialized = true
-                          true
-                      } catch (_: Exception) {
-                          loadFailed = true
-                          false
-                      }
-                  }
+          @Suppress("DEPRECATION")
+          private fun geocodeSmart(q: String): Destination? {
+            val ctx = appContext
+            if (ctx != null && Geocoder.isPresent()) {
+              try {
+                val res = Geocoder(ctx, Locale("vi", "VN")).getFromLocationName(q, 4)
+                val best = res?.firstOrNull { it.latitude in 8.0..24.0 && it.longitude in 102.0..110.5 }
+                  ?: res?.firstOrNull { valid(it.latitude, it.longitude) }
+                if (best != null) {
+                  val lbl = best.getAddressLine(0)?.split(",")?.take(2)?.joinToString(", ")?.trim().takeUnless { it.isNullOrBlank() } ?: q
+                  return Destination(best.latitude, best.longitude, lbl)
+                }
+              } catch (_: Exception) {}
+            }
+            var conn: HttpURLConnection? = null
+            return try {
+              val u = "https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=vn&q=${URLEncoder.encode(q, "UTF-8")}"
+              conn = (URL(u).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 8000; readTimeout = 8000; setRequestProperty("User-Agent", "MotoHUD-Rokid-VN/5.3")
               }
-
-              private data class ScoredOfflineWay(
-                  val poly: RoadPoly,
-                  val score: Double
-              )
-
-              fun queryAround(centerLat: Double, centerLng: Double, radiusMeters: Int = 850): List<RoadPoly> {
-                  if (!ensureLoaded(appContext)) return emptyList()
-                  val baseBuf = mappedBuf ?: return emptyList()
-
-                  val latE6 = (centerLat * 1_000_000.0).toInt()
-                  val lonE6 = (centerLng * 1_000_000.0).toInt()
-                  val maxLatE6 = originLatE6 + nRows * cellDegE6
-                  val maxLonE6 = originLonE6 + nCols * cellDegE6
-
-                  if (latE6 < originLatE6 + 10_000 || latE6 >= maxLatE6 - 10_000 ||
-                      lonE6 < originLonE6 + 10_000 || lonE6 >= maxLonE6 - 10_000
-                  ) {
-                      return emptyList()
-                  }
-
-                  val buf = baseBuf.duplicate().apply { order(ByteOrder.BIG_ENDIAN) }
-                  val strArr = namesTable
-                  val cr = (latE6 - originLatE6) / cellDegE6
-                  val cc = (lonE6 - originLonE6) / cellDegE6
-                  val cellSpan = max(1, (radiusMeters / 950) + 1)
-
-                  val r0 = max(0, cr - cellSpan)
-                  val r1 = min(nRows - 1, cr + cellSpan)
-                  val c0 = max(0, cc - cellSpan)
-                  val c1 = min(nCols - 1, cc + cellSpan)
-
-                  val cosLat = cos(Math.toRadians(centerLat)).coerceAtLeast(0.2)
-                  val radD = radiusMeters.toDouble()
-                  val seenOffsets = HashSet<Int>(1024)
-                  val candidates = ArrayList<ScoredOfflineWay>(640)
-
-                  for (r in r0..r1) {
-                      val rowBase = r * nCols
-                      for (c in c0..c1) {
-                          val cellHeaderOff = gridIndexOffset + (rowBase + c) * 8
-                          val listOff = buf.getInt(cellHeaderOff)
-                          val wayCnt = buf.getInt(cellHeaderOff + 4)
-
-                          for (k in 0 until wayCnt) {
-                              val wayOff = buf.getInt(listOff + k * 4)
-                              if (!seenOffsets.add(wayOff)) continue
-
-                              val prio = buf.get(wayOff).toInt() and 0xFF
-                              val numPts = buf.get(wayOff + 1).toInt() and 0xFF
-                              if (numPts < 2) continue
-                              val nameId = buf.getInt(wayOff + 2)
-                              var curLatE6 = buf.getInt(wayOff + 6)
-                              var curLonE6 = buf.getInt(wayOff + 10)
-
-                              val pts = ArrayList<LatLng>(numPts)
-                              var prevLat = curLatE6 * 1e-6
-                              var prevLng = curLonE6 * 1e-6
-                              pts.add(LatLng(prevLat, prevLng))
-
-                              var minDist = hypot(
-                                  (prevLng - centerLng) * 111320.0 * cosLat,
-                                  (prevLat - centerLat) * 111320.0
-                              )
-
-                              var pPos = wayOff + 14
-                              for (pIdx in 1 until numPts) {
-                                  val dLat = buf.getShort(pPos).toInt()
-                                  val dLon = buf.getShort(pPos + 2).toInt()
-                                  pPos += 4
-                                  curLatE6 += dLat
-                                  curLonE6 += dLon
-                                  val la = curLatE6 * 1e-6
-                                  val lo = curLonE6 * 1e-6
-                                  pts.add(LatLng(la, lo))
-
-                                  val segD = segDistMeters(centerLat, centerLng, prevLat, prevLng, la, lo, cosLat)
-                                  if (segD < minDist) minDist = segD
-                                  prevLat = la
-                                  prevLng = lo
-                              }
-
-                              if (minDist <= radD) {
-                                  val rName = if (nameId in strArr.indices) strArr[nameId] else ""
-                                  val rankScore = if (minDist <= 300.0) {
-                                      minDist - (if (prio <= 1) 15.0 else 0.0)
-                                  } else {
-                                      300.0 + (minDist - 300.0) + prio * 160.0
-                                  }
-                                  candidates.add(ScoredOfflineWay(RoadPoly(rName, pts), rankScore))
-                              }
-                          }
-                      }
-                  }
-
-                  return candidates
-                      .sortedBy { it.score }
-                      .take(440)
-                      .map { it.poly }
+              val arr = JSONArray(conn.inputStream.bufferedReader().readText())
+              if (arr.length() == 0) null else {
+                val o = arr.getJSONObject(0)
+                Destination(o.getString("lat").toDouble(), o.getString("lon").toDouble(), o.optString("display_name", q).split(",").take(2).joinToString(", "))
               }
+            } catch (_: Exception) { null } finally { conn?.disconnect() }
+          }
 
-              fun segDistMeters(
-                  uLat: Double,
-                  uLng: Double,
-                  aLat: Double,
-                  aLng: Double,
-                  bLat: Double,
-                  bLng: Double,
-                  cosLat: Double
-              ): Double {
-                  val ax = (aLng - uLng) * 111320.0 * cosLat
-                  val ay = (aLat - uLat) * 111320.0
-                  val bx = (bLng - uLng) * 111320.0 * cosLat
+          private fun safeDec(s: String): String = try { URLDecoder.decode(s.replace("+", "%20"), "UTF-8") } catch (_: Exception) { s.replace("%2C", ",", true).replace("+", " ") }
+          private fun valid(la: Double, lo: Double): Boolean = la in -90.0..90.0 && lo in -180.0..180.0 && (la != 0.0 || lo != 0.0)
+          private fun fmt(la: Double, lo: Double): String = String.format(Locale.US, "Điểm giao (%.5f, %.5f)", la, lo)
+        }
+        EOF
+
+        cat << 'EOF' > phone/src/main/java/com/motohud/phone/BtClient.kt
+        package com.motohud.phone
+
+        import android.annotation.SuppressLint
+        import android.bluetooth.BluetoothAdapter
+        import android.bluetooth.BluetoothManager
+        import android.bluetooth.BluetoothSocket
+        import android.content.Context
+        import org.json.JSONArray
+        import org.json.JSONObject
+        import java.io.OutputStream
+        import java.util.UUID
+        import java.util.concurrent.ConcurrentLinkedQueue
+        import java.util.concurrent.TimeUnit
+        import java.util.concurrent.atomic.AtomicInteger
+        import java.util.concurrent.locks.ReentrantLock
+
+        class BtClient(
+          private val context: Context,
+          private val onConnectionChanged: (Boolean, String) -> Unit
+        ) {
+          companion object { val SPP_UUID: UUID = UUID.fromString("8d6a3c10-5b4e-4b3b-9e77-1a2b3c4d5e6f") }
+
+          private val generation = AtomicInteger(0)
+          private var worker: Thread? = null
+          @Volatile private var connectingSocket: BluetoothSocket? = null
+          @Volatile private var socket: BluetoothSocket? = null
+          @Volatile private var outStream: OutputStream? = null
+
+          private val qLock = ReentrantLock()
+          private val qCond = qLock.newCondition()
+          private val ctrlQ = ConcurrentLinkedQueue<String>()
+          @Volatile private var latestShortPts: JSONArray? = null
+          @Volatile private var pNav: String? = null
+          @Volatile private var pRoute: String? = null
+          @Volatile private var pMap: String? = null
+          @Volatile private var pPing: String? = null
+
+          @Volatile var isConnected: Boolean = false; private set
+          @Volatile private var currentMac: String = ""
+
+          @Synchronized
+          fun start(macAddress: String) {
+            if (macAddress.isBlank()) { stop(); onConnectionChanged(false, "Chưa chọn kính Bluetooth"); return }
+            if (isConnected && currentMac == macAddress && socket?.isConnected == true) return
+            currentMac = macAddress
+            val myGen = generation.incrementAndGet()
+            clearQ(); closeAll()
+            worker?.interrupt()
+            worker = Thread({ connectLoop(macAddress, myGen) }, "MotoHudBt-$myGen").apply { isDaemon = true; start() }
+          }
+
+          @Synchronized
+          fun stop() {
+            generation.incrementAndGet(); currentMac = ""; clearQ(); closeAll()
+            worker?.interrupt(); worker = null; isConnected = false
+            onConnectionChanged(false, "Đã ngắt kết nối kính")
+          }
+
+          fun send(json: JSONObject): Boolean {
+            if (!isConnected || outStream == null) return false
+            qLock.lock()
+            try {
+              when (json.optString("type")) {
+                "route" -> {
+                  val pts = json.optJSONArray("pts")
+                  latestShortPts = if (pts != null && pts.length() in 4..180 && !json.optBoolean("wake", false)) pts else null
+                  pRoute = json.toString() + "\n"
+                }
+                "nav" -> {
+                  latestShortPts?.let { if (json.optJSONArray("pts") == null) { json.put("pts", it); pRoute = null } }
+                  pNav = json.toString() + "\n"
+                }
+                "map" -> pMap = json.toString() + "\n"
+                "ping" -> pPing = json.toString() + "\n"
+                "stop" -> { latestShortPts = null; pRoute = null; pNav = null; ctrlQ.offer(json.toString() + "\n") }
+                else -> ctrlQ.offer(json.toString() + "\n")
+              }
+              qCond.signalAll()
+            } finally { qLock.unlock() }
+            return true
+          }
+
+          private fun clearQ() {
+            qLock.lock()
+            try { ctrlQ.clear(); latestShortPts = null; pNav = null; pRoute = null; pMap = null; pPing = null; qCond.signalAll() }
+            finally { qLock.unlock() }
+          }
+
+          private fun pollNext(): String? {
+            ctrlQ.poll()?.let { return it }
+            pNav?.let { pNav = null; return it }
+            pRoute?.let { pRoute = null; return it }
+            pMap?.let { pMap = null; return it }
+            pPing?.let { pPing = null; return it }
+            return null
+          }
+
+          @SuppressLint("MissingPermission")
+          private fun connectLoop(mac: String, myGen: Int) {
+            val adapter: BluetoothAdapter? = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+            if (adapter == null) { if (generation.get() == myGen) onConnectionChanged(false, "Máy không hỗ trợ Bluetooth"); return }
+
+            while (generation.get() == myGen) {
+              var opened: BluetoothSocket? = null; var writer: Thread? = null
+              try {
+                if (!adapter.isEnabled) {
+                  if (generation.get() == myGen) onConnectionChanged(false, "Hãy bật Bluetooth trên điện thoại")
+                  Thread.sleep(2000); continue
+                }
+                if (generation.get() == myGen) onConnectionChanged(false, "Đang kết nối tới kính...")
+                val dev = adapter.getRemoteDevice(mac)
+                val activeSock: BluetoothSocket = try { dev.createInsecureRfcommSocketToServiceRecord(SPP_UUID) }
+                                                  catch (_: Exception) { dev.createRfcommSocketToServiceRecord(SPP_UUID) }
+                opened = activeSock; connectingSocket = activeSock
+                try { adapter.cancelDiscovery() } catch (_: Exception) {}
+                activeSock.connect()
+                if (generation.get() != myGen) { try { activeSock.close() } catch (_: Exception) {}; return }
+                val activeOut = activeSock.outputStream
+                connectingSocket = null; socket = activeSock; outStream = activeOut; clearQ()
+                isConnected = true
+                onConnectionChanged(true, "Đã kết nối: ${dev.name ?: mac}")
+
+                writer = Thread({
+                  try {
+                    while (generation.get() == myGen && isConnected && activeSock.isConnected) {
+                      var pkt: String?
+                      qLock.lock()
+                      try {
+                        pkt = pollNext()
+                        if (pkt == null) { qCond.await(2000L, TimeUnit.MILLISECONDS); pkt = pollNext() }
+                      } finally { qLock.unlock() }
+                      val s = pkt ?: continue
+                      activeOut.write(s.toByteArray(Charsets.UTF_8)); activeOut.flush()
+                    }
+                  } catch (_: Exception) { closeActive() }
+                }, "MotoHudBtWriter-$myGen").apply { isDaemon = true; start() }
+
+                while (generation.get() == myGen && isConnected && activeSock.isConnected) {
+                  Thread.sleep(4500)
+                  if (!isConnected || !activeSock.isConnected) break
+                  send(JSONObject().put("type", "ping"))
+                }
+              } catch (_: Exception) {
+                try { opened?.close() } catch (_: Exception) {}
+              } finally {
+                closeActive()
+                qLock.lock(); try { qCond.signalAll() } finally { qLock.unlock() }
+                writer?.interrupt()
+              }
+              if (generation.get() == myGen) {
+                onConnectionChanged(false, "Đang đợi mở app MotoHUD trên kính...")
+                try { Thread.sleep(2500) } catch (_: InterruptedException) { break }
+              }
+            }
+          }
+
+          private fun closeActive() {
+            isConnected = false
+            try { outStream?.close() } catch (_: Exception) {}
+            try { socket?.close() } catch (_: Exception) {}
+            outStream = null; socket = null
+          }
+
+          private fun closeAll() { try { connectingSocket?.close() } catch (_: Exception) {}; connectingSocket = null; closeActive() }
+        }
+        EOF
+
+        python3 - << 'PYEOF'
+        import re
+
+        p_hv = "glasses/src/main/java/com/motohud/glasses/HudView.kt"
+        hv = open(p_hv, encoding="utf-8").read()
+        if "import android.graphics.Bitmap" not in hv:
+          hv = hv.replace("import android.graphics.Canvas", "import android.graphics.Bitmap\nimport android.graphics.Canvas", 1)
+        hv = re.sub(r"strokeCap\s*=\s*Paint\.Cap\.ROUND\s+strokeJoin\s*=\s*Paint\.Join\.ROUND", "strokeCap = Paint.Cap.BUTT\n        strokeJoin = Paint.Join.MITER", hv, count=2)
+        hv = hv.replace("private var cachedVigBottom = -1f", "private var cachedVigBottom = -1f\n    private var vignetteBmp: Bitmap? = null\n    private var cachedBmpW = 0\n    private var cachedBmpH = 0")
+        hv = hv.replace("if (state.navigating && hasCoords && (state.roads.isNotEmpty() || state.routePoints.size >= 2)) {", "if (state.navigating) {")
+
+        fb = """val dM = (if (state.stepDistanceMeters > 5.0) state.stepDistanceMeters else 140.0).coerceIn(42.0, 155.0)
+                        val p0 = projectMeters(0.0, 0.0); val p1 = projectMeters(0.0, dM)
+                        aheadPath.moveTo(p0.first, p0.second); aheadPath.lineTo(p1.first, p1.second)
+                        val ta = when (state.maneuver) {
+                            "left", "sharp left" -> -86.0; "right", "sharp right" -> 86.0
+                            "slight left" -> -42.0; "slight right" -> 42.0; "uturn" -> -168.0; else -> 0.0
+                        }
+                        if (ta != 0.0 && state.stepDistanceMeters in 1.0..185.0) {
+                            val tr = Math.toRadians(ta); val p2 = projectMeters(sin(tr) * 48.0, dM + cos(tr) * 48.0)
+                            aheadPath.lineTo(p2.first, p2.second)
+                        }"""
+        new_rib = f"""val ab = RectF(); aheadPath.computeBounds(ab, true)
+                        if (aheadPath.isEmpty || (cy - ab.top) < 20f * s) {{ aheadPath.rewind(); {fb} }}
+                        ribbonBodyPaint.strokeWidth = 6.4f * s; ribbonCorePaint.strokeWidth = 2.5f * s
+                        canvas.drawPath(aheadPath, ribbonBodyPaint); canvas.drawPath(aheadPath, ribbonCorePaint)
+                    }} else {{
+                        val aheadPath = Path(); {fb}
+                        ribbonBodyPaint.strokeWidth = 6.4f * s; ribbonCorePaint.strokeWidth = 2.5f * s
+                        canvas.drawPath(aheadPath, ribbonBodyPaint); canvas.drawPath(aheadPath, ribbonCorePaint)
+                    }}"""
+        hv, n_rib = re.subn(
+          r"if\s*\(!aheadPath\.isEmpty\)\s*\{\s*ribbonHaloPaint\.strokeWidth[^}]+\}\s*\}",
+          lambda _: new_rib, hv, count=1
+        )
+        assert n_rib == 1, "HudView ribbon regex failed"
+
+        new_vig = """val bwI = boxW.toInt().coerceAtLeast(16); val bhI = boxH.toInt().coerceAtLeast(16)
+                    if (vignetteBmp == null || cachedBmpW != bwI || cachedBmpH != bhI) {
+                        cachedBmpW = bwI; cachedBmpH = bhI; vignetteBmp?.recycle()
+                        val bmp = Bitmap.createBitmap(bwI, bhI, Bitmap.Config.ARGB_8888)
+                        vignetteMatrix.reset(); vignetteMatrix.setScale(bwI * 0.50f, bhI * 0.50f)
+                        vignetteMatrix.postTranslate(bwI * 0.50f, bhI * 0.52f)
+                        unitRadialGradient.setLocalMatrix(vignetteMatrix)
+                        Canvas(bmp).drawRect(0f, 0f, bwI.toFloat(), bhI.toFloat(), vignettePaint)
+                        vignetteBmp = bmp
+                    }
+                    vignetteBmp?.let { canvas.drawBitmap(it, boxLeft, boxTop, null) }"""
+        hv, n_vig = re.subn(
+          r"if\s*\(cachedVigLeft != boxLeft[\s\S]*?canvas\.drawRect\(boxLeft,\s*boxTop,\s*boxRight,\s*boxBottom,\s*vignettePaint\)",
+          lambda _: new_vig, hv, count=1
+        )
+        assert n_vig == 1, "HudView vignette regex failed"
+        hv = hv.replace("MotoHUD v5", "MotoHUD v5.3")
+        open(p_hv, "w", encoding="utf-8").write(hv)
+
+        p_bs = "glasses/src/main/java/com/motohud/glasses/BtServer.kt"
+        bs = open(p_bs, encoding="utf-8").read()
+        if "last_map.json" not in bs:
+          bs = bs.replace(
+            "if (!running.compareAndSet(false, true)) return",
+            "if (!running.compareAndSet(false, true)) return\n        Thread { try { val f = java.io.File(context.filesDir, \"last_map.json\"); if (f.exists()) parseMessage(f.readText()) } catch (_: Exception) {} }.start()", 1
+          )
+          bs = bs.replace("private var serverThread: Thread? = null", "private var serverThread: Thread? = null\n    private var lastDiskMs = 0L", 1)
+          bs = bs.replace(
+            "parseMessage(line)",
+            "if (line.contains(\"\\\"type\\\":\\\"map\\\"\") && System.currentTimeMillis() - lastDiskMs > 45000L) {\n                    lastDiskMs = System.currentTimeMillis()\n                    Thread { try { java.io.File(context.filesDir, \"last_map.json\").writeText(line) } catch (_: Exception) {} }.start()\n                }\n                parseMessage(line)", 1
+          )
+        if 'optJSONArray("pts")' not in bs.split('"nav" ->')[-1]:
+          bs = bs.replace(
+            'bearingDeg = json.optDouble("brg", state.bearingDeg.toDouble()).toFloat()',
+            'bearingDeg = json.optDouble("brg", state.bearingDeg.toDouble()).toFloat(),\n                            routePoints = json.optJSONArray("pts")?.let { arr ->\n                                val l = ArrayList<RoutePt>(arr.length() / 2); var k = 0\n                                while (k + 1 < arr.length()) { l.add(RoutePt(arr.getDouble(k), arr.getDouble(k + 1))); k += 2 }\n                                if (l.isNotEmpty()) l else null\n                            } ?: state.routePoints', 1
+          )
+        open(p_bs, "w", encoding="utf-8").write(bs)
+
+        p_gm = "glasses/src/main/AndroidManifest.xml"
+        gm = open(p_gm, encoding="utf-8").read()
+        if 'hardwareAccelerated="false"' not in gm:
+          gm = gm.replace("<application", '<application android:hardwareAccelerated="false"', 1)
+          gm = gm.replace("<activity", '<activity android:hardwareAccelerated="false"', 1)
+        open(p_gm, "w", encoding="utf-8").write(gm)
+
+        for gp in ("glasses/build.gradle.kts", "phone/build.gradle.kts"):
+          g = open(gp, encoding="utf-8").read()
+          g = re.sub(r"versionCode\s*=\s*\d+", "versionCode = 10", g)
+          g = re.sub(r'versionName\s*=\s*"[^"]*"', 'versionName = "5.3"', g)
+          open(gp, "w", encoding="utf-8").write(g)
+
+        p_sn = "phone/src/main/java/com/motohud/phone/StreetNetworkFetcher.kt"
+        sn = open(p_sn, encoding="utf-8").read()
+        sn = re.sub(
+          r"(fun\s+fetchNearbyRoads\s*\([^)]*\)\s*:\s*List<RoadPoly>\s*\{)",
+          r"\1\n        if (centerLat != 999.0) return FastOverpassLoader.fetchPool(centerLat, centerLng, radiusMeters)",
+          sn, count=1
+        )
+        sn = re.sub(
+          r"(fun\s+buildLocalGuidancePath\s*\([^)]*\)\s*:\s*List<LatLng>\s*\{)",
+          r"\1\n        if (roads.size >= 0) return GraphRouteMatcher.buildGuidancePath(userLat, userLng, bearingDeg, stepDistM, maneuver, roads)",
+          sn, count=1
+        )
+        open(p_sn, "w", encoding="utf-8").write(sn)
+
+        p_hs = "phone/src/main/java/com/motohud/phone/HudService.kt"
+        hs = open(p_hs, encoding="utf-8").read()
+        hs = hs.replace(
+          "createNotificationChannel()",
+          "createNotificationChannel()\n        LinkResolver.appContext = applicationContext\n        OfflineRoadDb.initAsync(applicationContext)", 1
+        )
+        hs = hs.replace(
+          "private var lastKnownBearing: Float = 0f",
+          "private var lastKnownBearing: Float = 0f\n"
+          "    private var hasInitBrg = false; private var lastGpsMs = 0L\n"
+          "    private var ancLat = 0.0; private var ancLng = 0.0\n"
+          "    private var sliceLat = 0.0; private var sliceLng = 0.0\n"
+          "    private var poolLat = 0.0; private var poolLng = 0.0\n"
+          "    private var gmPushMs = 0L; private var gmInst = \"\"; private var gmMan = \"\"; private var gmDist = -999.0\n"
+          "    private fun smoothBrg(raw: Float) {\n"
+          "        var d = (raw - lastKnownBearing) % 360f; if (d > 180f) d -= 360f; if (d < -180f) d += 360f\n"
+          "        if (!hasInitBrg) { lastKnownBearing = raw; hasInitBrg = true }\n"
+          "        else if (kotlin.math.abs(d) >= 1.6f) {\n"
+          "            val a = if (kotlin.math.abs(d) >= 18f) 0.88f else 0.52f\n"
+          "            lastKnownBearing = ((lastKnownBearing + d * a) + 360f) % 360f\n"
+          "        }\n"
+          "    }\n"
+          "    private fun refreshRoadsFast(lat: Double, lng: Double) {\n"
+          "        if (lat == 0.0 && lng == 0.0) return\n"
+          "        if (cachedRoads.isEmpty() || StreetNetworkFetcher.fastMeters(poolLat, poolLng, lat, lng) >= 240.0) {\n"
+          "            val off = OfflineRoadDb.queryAround(lat, lng, 850)\n"
+          "            if (off.isNotEmpty()) { cachedRoads = off; poolLat = lat; poolLng = lng; sendRoadNetworkToGlasses(off); return }\n"
+          "            maybeRefreshNearbyRoads(lat, lng)\n"
+          "        } else if (StreetNetworkFetcher.fastMeters(sliceLat, sliceLng, lat, lng) >= 38.0) {\n"
+          "            sendRoadNetworkToGlasses(cachedRoads)\n"
+          "        }\n"
+          "    }", 1
+        )
+        hs = hs.replace(
+          "private fun handleGmapsTelemetry(gm: GmapsTelemetry) {\n        if (demoRunning) stopDemo()",
+          "private fun handleGmapsTelemetry(gm: GmapsTelemetry) {\n        if (demoRunning) stopDemo()\n"
+          "        GraphRouteMatcher.latestInstructionHint = gm.instruction\n"
+          "        GraphRouteMatcher.activeFullRoutePoints = currentRoute?.points.orEmpty()\n"
+          "        lastLocation?.let { refreshRoadsFast(it.latitude, it.longitude) }\n"
+          "        val nowP = android.os.SystemClock.elapsedRealtime()\n"
+          "        if (activeGmaps != null && nowP - gmPushMs < 580L && gm.instruction == gmInst && gm.maneuver == gmMan && kotlin.math.abs(gm.stepDistanceM - gmDist) < 2.2) {\n"
+          "            activeGmaps = gm; return\n"
+          "        }\n"
+          "        gmPushMs = nowP; gmInst = gm.instruction; gmMan = gm.maneuver; gmDist = gm.stepDistanceM", 1
+        )
+        hs = re.sub(
+          r"override\s+fun\s+onLocationChanged\s*\(\s*(\w+)\s*:\s*Location\s*\)\s*\{",
+          lambda m: (
+            m.group(0) + "\n"
+            f"        val nowF = android.os.SystemClock.elapsedRealtime()\n"
+            f"        if ({m.group(1)}.provider == LocationManager.GPS_PROVIDER) lastGpsMs = nowF else if (nowF - lastGpsMs < 6500L) return\n"
+            f"        if ({m.group(1)}.hasBearing() && {m.group(1)}.hasSpeed() && {m.group(1)}.speed >= 1.4f) {{\n"
+            f"            smoothBrg({m.group(1)}.bearing); ancLat = {m.group(1)}.latitude; ancLng = {m.group(1)}.longitude; {m.group(1)}.bearing = lastKnownBearing\n"
+            f"        }} else {{\n"
+            f"            val da = StreetNetworkFetcher.fastMeters(ancLat, ancLng, {m.group(1)}.latitude, {m.group(1)}.longitude)\n"
+            f"            if (ancLat == 0.0 && ancLng == 0.0) {{ ancLat = {m.group(1)}.latitude; ancLng = {m.group(1)}.longitude }}\n"
+            f"            else if (da in 5.5..250.0) {{ smoothBrg(bearingBetween(ancLat, ancLng, {m.group(1)}.latitude, {m.group(1)}.longitude)); ancLat = {m.group(1)}.latitude; ancLng = {m.group(1)}.longitude }}\n"
+            f"            {m.group(1)}.bearing = lastKnownBearing\n"
+            f"        }}"
+          ), hs, count=1
+        )
+        hs = re.sub(
+          r"(?:private\s+)?fun\s+sendRoadNetworkToGlasses\s*\(\s*(\w+)\s*:\s*List<RoadPoly>\s*\)\s*\{",
+          lambda m: (
+            f"private fun sendRoadNetworkToGlasses(rawArg: List<RoadPoly>) {{\n"
+            f"        val uL = lastLocation\n"
+            f"        val {m.group(1)} = if (uL != null) {{ sliceLat = uL.latitude; sliceLng = uL.longitude; FastOverpassLoader.sliceForGlasses(uL.latitude, uL.longitude, rawArg) }} else rawArg.take(42)"
+          ), hs, count=1
+        )
+        hs = re.sub(
+          r"if \(connected\) \{\s*if \(cachedRoads\.isNotEmpty\(\)\) sendRoadNetworkToGlasses\(cachedRoads\)\s*currentRoute\?\.let \{ sendRoutePointsToGlasses\(it\.points, forceWake = false\) \}\s*activeGmaps\?\.let \{ pushGmapsFrameToGlasses\(it, forceWake = true\) \}\s*\}",
+          "if (connected) {\n                mainHandler.postDelayed({\n"
+          "                    lastLocation?.let { refreshRoadsFast(it.latitude, it.longitude) }\n"
+          "                    if (cachedRoads.isNotEmpty()) sendRoadNetworkToGlasses(cachedRoads)\n"
+          "                    currentRoute?.let { sendRoutePointsToGlasses(it.points, forceWake = false) }\n"
+          "                    activeGmaps?.let { pushGmapsFrameToGlasses(it, forceWake = true) }\n"
+          "                }, 200L)\n            }", hs, count=1
+        )
+        hs = hs.replace('updateNotification("$finalInst (${distToStep.toInt()}m) • $etaStr")', 'updateNotification("$finalInst (${distToStep.toInt()}m) • $etaStr")\n        refreshRoadsFast(loc.latitude, loc.longitude)')
+        hs = hs.replace('updateNotification("[GMaps] ${gm.instruction} (${gm.stepDistanceM.toInt()}m) • ${gm.etaText}")', 'updateNotification("[GMaps] ${gm.instruction} (${gm.stepDistanceM.toInt()}m) • ${gm.etaText}")\n        refreshRoadsFast(lat, lng)')
+        open(p_hs, "w", encoding="utf-8").write(hs)
+
+        p_ma = "phone/src/main/java/com/motohud/phone/MainActivity.kt"
+        ma = open(p_ma, encoding="utf-8").read()
+        ma = ma.replace("MotoHUD Rokid v4", "MotoHUD Rokid v5.3 Offline Turbo").replace("HUD V4", "HUD V5.3").replace("HUD v4", "HUD v5.3")
+        open(p_ma, "w", encoding="utf-8").write(ma)
+        PYEOF
+
+    - name: Cai dat Java 17
+      uses: actions/setup-java@v4
+      with:
+        distribution: 'temurin'
+        java-version: '17'
+
+    - name: Cai dat Gradle 8.7
+      uses: gradle/actions/setup-gradle@v4
+      with:
+        gradle-version: '8.7'
+
+    - name: Chap nhan Android SDK
+      run: |
+        yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null || true
+        echo "sdk.dir=$ANDROID_HOME" > local.properties
+
+    - name: Dong goi 2 file APK v5.3 Offline Turbo
+      run: gradle assembleDebug --no-daemon
+
+    - name: Xuat 2 file APK v5.3 Offline Turbo
+      uses: actions/upload-artifact@v4
+      with:
+        name: MotoHUD-Rokid-v5.3-Offline-Turbo-APKs
+        path: |
+          phone/build/outputs/apk/debug/*.apk
+          glasses/build/outputs/apk/debug/*.apk
