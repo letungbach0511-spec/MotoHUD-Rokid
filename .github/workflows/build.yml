@@ -1,4 +1,4 @@
-name: Build MotoHUD Rokid v6.0 Shopee Pocket APKs
+name: Build MotoHUD Rokid v6.1 CleanMap & LockedNose APKs
 
 on:
   push:
@@ -113,16 +113,14 @@ jobs:
           cp -f offline_cache/hcm_region_roads.bin phone/src/main/assets/hcm_region_roads.bin
         fi
 
-    - name: Tich hop MotoHUD v6.0 Shopee (Pocket 50Hz Gyro + Cong Re 2.5D + WakeLock)
+    - name: Tich hop MotoHUD v6.1 CleanMap, LockedNose va Fused Location
       run: |
-        V5_HUD=$(find . -maxdepth 2 -iname "v5_HudView*" | head -n 1 || true)
         V53_PHONE=$(find . -maxdepth 2 -iname "v53_TurboPhone*" | head -n 1 || true)
         V60_PHONE=$(find . -maxdepth 2 -iname "v60_ShopeePhone*" | head -n 1 || true)
-        if [ -z "$V5_HUD" ] || [ -z "$V53_PHONE" ] || [ -z "$V60_PHONE" ]; then
-          echo "Loi: Thieu v5_HudView.kt, v53_TurboPhone.kt hoac v60_ShopeePhone.kt o thu muc goc!"
+        if [ -z "$V53_PHONE" ] || [ -z "$V60_PHONE" ]; then
+          echo "Loi: Thieu v53_TurboPhone.kt hoac v60_ShopeePhone.kt o thu muc goc!"
           exit 1
         fi
-        cp -f "$V5_HUD" glasses/src/main/java/com/motohud/glasses/HudView.kt
         cp -f "$V53_PHONE" phone/src/main/java/com/motohud/phone/TurboOfflineEngine.kt
         cp -f "$V60_PHONE" phone/src/main/java/com/motohud/phone/PocketShopeeV6.kt
 
@@ -433,7 +431,7 @@ jobs:
         var c: HttpURLConnection? = null
         return try {
         c = (URL("https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=vn&q=${URLEncoder.encode(cl, "UTF-8")}").openConnection() as HttpURLConnection).apply {
-        connectTimeout = 7000; readTimeout = 7000; setRequestProperty("User-Agent", "MotoHUD-Rokid-VN/6.0")
+        connectTimeout = 7000; readTimeout = 7000; setRequestProperty("User-Agent", "MotoHUD-Rokid-VN/6.1")
         }
         val arr = JSONArray(c.inputStream.bufferedReader().readText())
         if (arr.length() == 0) null else arr.getJSONObject(0).let { Destination(it.getString("lat").toDouble(), it.getString("lon").toDouble(), it.optString("display_name", cl).split(",").take(2).joinToString(", ")) }
@@ -535,273 +533,281 @@ jobs:
         }
         EOF
 
-        python3 - << 'PYEOF'
-        import re
-        p_v6 = "phone/src/main/java/com/motohud/phone/PocketShopeeV6.kt"
-        v6_txt = open(p_v6, encoding="utf-8").read()
-        assert "object PocketImuEngine" in v6_txt and "object ShopeeMapEngine" in v6_txt and "object ZigZagBenchTest" in v6_txt, "v60_ShopeePhone.kt bi cat duoi khi dan!"
-        p_te = "phone/src/main/java/com/motohud/phone/TurboOfflineEngine.kt"
-        te = open(p_te, encoding="utf-8").read()
-        te = te.replace("hcm_region_roads_v53.bin", "hcm_region_roads_v60.bin").replace("hcm_region_roads_v55.bin", "hcm_region_roads_v60.bin")
-        te = te.replace("hcm_region_roads_v53.tmp", "hcm_region_roads_v60.tmp").replace("hcm_region_roads_v55.tmp", "hcm_region_roads_v60.tmp")
-        te = te.replace("it.prio * 25000.0 + it.minD", "if (it.minD <= 300.0) it.minD else 1000.0 + it.prio * 3000.0 + it.minD")
-        has_turn_gate = "object OsrmTurnGate" in te
-        open(p_te, "w", encoding="utf-8").write(te)
-        p_hv = "glasses/src/main/java/com/motohud/glasses/HudView.kt"
-        hv = open(p_hv, encoding="utf-8").read()
-        for imp, anc in [
-          ("import android.graphics.Bitmap", "import android.graphics.Canvas"),
-          ("import android.os.SystemClock", "import android.os.BatteryManager"),
-          ("import kotlin.math.abs", "import kotlin.math.cos"),
-          ("import kotlin.math.exp", "import kotlin.math.cos"),
-        ]:
-          if imp not in hv: hv = hv.replace(anc, anc + "\n" + imp, 1)
-        hv = hv.replace("private val roadHollowCorePaint = Paint(Paint.ANTI_ALIAS_FLAG)", "private val roadHollowCorePaint = Paint()")
-        hv = re.sub(r"strokeCap\s*=\s*Paint\.Cap\.ROUND\s+strokeJoin\s*=\s*Paint\.Join\.ROUND", "strokeCap = Paint.Cap.BUTT\n        strokeJoin = Paint.Join.MITER", hv, count=2)
-        hv = hv.replace("private var cachedVigBottom = -1f", "private var cachedVigBottom = -1f\n    private var vignetteBmp: Bitmap? = null; private var cachedBmpW = 0; private var cachedBmpH = 0")
-        hv = hv.replace(
-          "private var state: HudState = HudBus.current",
-          "private var state: HudState = HudBus.current\n"
-          "    private var targetLat = 0.0; private var targetLng = 0.0; private var targetBrg = 0f\n"
-          "    private var targetSpeedMps = 0.0; private var lastCoordMs = 0L\n"
-          "    private var renderLat = 0.0; private var renderLng = 0.0; private var renderBrg = 0f\n"
-          "    private var lastFrameMs = 0L; private var hasRenderPose = false\n"
-          "    private val framePacer = Runnable { postInvalidateOnAnimation() }", 1
-        )
-        new_upd = """    fun updateState(newState: HudState) {
-          val now = SystemClock.elapsedRealtime()
-          if (newState.userLat != 0.0 || newState.userLng != 0.0) {
-           val coordMoved = !hasRenderPose || newState.userLat != targetLat || newState.userLng != targetLng
-           if (coordMoved) {
-            val prevMs = lastCoordMs
-            val movedM = if (!hasRenderPose) 999.0 else hypot((newState.userLng - targetLng) * 111320.0 * cos(Math.toRadians(newState.userLat)), (newState.userLat - targetLat) * 111320.0)
-            val jumpM = if (!hasRenderPose) 999.0 else hypot((newState.userLng - renderLng) * 111320.0 * cos(Math.toRadians(newState.userLat)), (newState.userLat - renderLat) * 111320.0)
-            if (!hasRenderPose || jumpM > 55.0) { renderLat = newState.userLat; renderLng = newState.userLng; renderBrg = newState.bearingDeg; lastFrameMs = now; hasRenderPose = true }
-            val dtS = if (prevMs > 0L) (now - prevMs) / 1000.0 else 0.0
-            targetSpeedMps = when {
-             newState.speedKmh >= 3 -> (newState.speedKmh / 3.6).coerceAtMost(28.0)
-             movedM in 1.1..35.0 && dtS in 0.12..2.5 -> (movedM / dtS).coerceAtMost(18.0)
-             else -> 0.0
-            }
-            targetLat = newState.userLat; targetLng = newState.userLng; lastCoordMs = now
-           } else if (newState.speedKmh < 2 && now - lastCoordMs > 1600L) {
-            targetSpeedMps = 0.0
-           }
-           targetBrg = newState.bearingDeg
-          }
-          state = newState; postInvalidateOnAnimation()
-         }
-         private fun advanceSmoothPose() {
-          val now = SystemClock.elapsedRealtime()
-          if (!hasRenderPose) { renderLat = state.userLat; renderLng = state.userLng; renderBrg = state.bearingDeg; lastFrameMs = now; return }
-          val dt = ((now - lastFrameMs).coerceIn(1L, 100L)) / 1000.0; lastFrameMs = now
-          var bd = (targetBrg - renderBrg) % 360f; if (bd > 180f) bd -= 360f; if (bd < -180f) bd += 360f
-          val rotRate = if (abs(bd) > 10f) 18.5 else 12.5
-          renderBrg = ((renderBrg + bd * (1.0 - exp(-dt * rotRate)).toFloat()) + 360f) % 360f
-          val turnBrake = (1.0 - (abs(bd).toDouble() / 20.0)).coerceIn(0.0, 1.0)
-          val sinceC = ((now - lastCoordMs).coerceIn(0L, 500L)) / 1000.0
-          val advM = targetSpeedMps * turnBrake * sinceC
-          val cL = cos(Math.toRadians(targetLat)).coerceAtLeast(0.2); val tr = Math.toRadians(renderBrg.toDouble())
-          val pLa = targetLat + (advM * cos(tr)) / 111320.0; val pLo = targetLng + (advM * sin(tr)) / (111320.0 * cL)
-          val pA = 1.0 - exp(-dt * 13.5); renderLat += (pLa - renderLat) * pA; renderLng += (pLo - renderLng) * pA
-         }"""
-        hv, nu = re.subn(r"fun\s+updateState\s*\(\s*newState\s*:\s*HudState\s*\)\s*\{\s*state\s*=\s*newState\s+postInvalidate\(\)\s*\}", lambda _: new_upd.strip(), hv, count=1)
-        assert nu == 1
-        hv = re.sub(r"val hasCoords =[^\n]*\n\s*if \(state\.navigating && hasCoords[^\n]*\{", "if (state.navigating) {\n            advanceSmoothPose()", hv, count=1)
-        hv = hv.replace("cos(Math.toRadians(state.userLat))", "cos(Math.toRadians(renderLat))").replace("Math.toRadians(state.bearingDeg.toDouble())", "Math.toRadians(renderBrg.toDouble())")
-        hv = hv.replace("(lat - state.userLat)", "(lat - renderLat)").replace("(lng - state.userLng)", "(lng - renderLng)")
-        gate_draw = """val dM = (if (state.stepDistanceMeters > 4.0) state.stepDistanceMeters else 120.0).coerceIn(10.0, 155.0)
-         fun drawTurnGate(p: Path, tx: Double, ty: Double, ux: Double, uy: Double) {
-          if (state.maneuver !in setOf("left", "sharp left", "slight left", "right", "sharp right", "slight right", "uturn") || state.stepDistanceMeters !in 1.0..170.0) return
-          val rx = uy; val ry = -ux; val dr = if (state.maneuver.contains("left") || state.maneuver == "uturn") -1.0 else 1.0
-          val ax = tx + dr * rx * 13.5; val ay = ty + dr * ry * 13.5
-          val p0 = projectMeters(tx, ty); val pA = projectMeters(ax, ay)
-          val pW1 = projectMeters(ax - dr * rx * 5.2 + ux * 4.6, ay - dr * ry * 5.2 + uy * 4.6)
-          val pW2 = projectMeters(ax - dr * rx * 5.2 - ux * 4.6, ay - dr * ry * 5.2 - uy * 4.6)
-          p.moveTo(p0.first, p0.second); p.lineTo(pA.first, pA.second)
-          p.moveTo(pW1.first, pW1.second); p.lineTo(pA.first, pA.second); p.lineTo(pW2.first, pW2.second)
-         }
-         if (aheadPath.isEmpty) { val p0 = projectMeters(0.0, 0.0); val p1 = projectMeters(0.0, dM); aheadPath.moveTo(p0.first, p0.second); aheadPath.lineTo(p1.first, p1.second) }
-         val rPts = state.routePoints
-         val (tx, ty) = if (rPts.size >= 2) toLocalMeters(rPts.last().lat, rPts.last().lng) else Pair(0.0, dM)
-         val (px, py) = if (rPts.size >= 2) toLocalMeters(rPts[rPts.size - 2].lat, rPts[rPts.size - 2].lng) else Pair(0.0, 0.0)
-         val dx = tx - px; val dy = ty - py; val sl = hypot(dx, dy)
-         if (ty in 2.5..175.0 && abs(dx) <= abs(dy) * 0.60) drawTurnGate(aheadPath, tx, ty, if (sl > 0.5) dx / sl else 0.0, if (sl > 0.5) dy / sl else 1.0)
-         ribbonBodyPaint.strokeWidth = 6.4f * s; ribbonCorePaint.strokeWidth = 2.5f * s
-         canvas.drawPath(aheadPath, ribbonBodyPaint); canvas.drawPath(aheadPath, ribbonCorePaint)
-        } else {
-         val aheadPath = Path(); val dM = (if (state.stepDistanceMeters > 4.0) state.stepDistanceMeters else 120.0).coerceIn(10.0, 155.0)
-         fun drawTurnGate(p: Path) {
-          if (state.maneuver !in setOf("left", "sharp left", "slight left", "right", "sharp right", "slight right", "uturn") || state.stepDistanceMeters !in 1.0..170.0) return
-          val dr = if (state.maneuver.contains("left") || state.maneuver == "uturn") -1.0 else 1.0
-          val ax = dr * 13.5; val pA = projectMeters(ax, dM)
-          val pW1 = projectMeters(ax - dr * 5.2, dM + 4.6); val pW2 = projectMeters(ax - dr * 5.2, dM - 4.6)
-          p.lineTo(pA.first, pA.second); p.moveTo(pW1.first, pW1.second); p.lineTo(pA.first, pA.second); p.lineTo(pW2.first, pW2.second)
-         }
-         val p0 = projectMeters(0.0, 0.0); val p1 = projectMeters(0.0, dM)
-         aheadPath.moveTo(p0.first, p0.second); aheadPath.lineTo(p1.first, p1.second); drawTurnGate(aheadPath)
-         ribbonBodyPaint.strokeWidth = 6.4f * s; ribbonCorePaint.strokeWidth = 2.5f * s
-         canvas.drawPath(aheadPath, ribbonBodyPaint); canvas.drawPath(aheadPath, ribbonCorePaint)
-        }"""
-        hv, nr = re.subn(r"if\s*\(!aheadPath\.isEmpty\)\s*\{\s*ribbonHaloPaint\.strokeWidth[^}]+\}\s*\}", lambda _: gate_draw, hv, count=1)
-        assert nr == 1
-        new_vig = "val bwI = boxW.toInt().coerceAtLeast(16); val bhI = boxH.toInt().coerceAtLeast(16)\n if (vignetteBmp == null || cachedBmpW != bwI || cachedBmpH != bhI) { cachedBmpW = bwI; cachedBmpH = bhI; vignetteBmp?.recycle(); val bmp = Bitmap.createBitmap(bwI, bhI, Bitmap.Config.ARGB_8888); vignetteMatrix.reset(); vignetteMatrix.setScale(bwI * 0.50f, bhI * 0.50f); vignetteMatrix.postTranslate(bwI * 0.50f, bhI * 0.52f); unitRadialGradient.setLocalMatrix(vignetteMatrix); Canvas(bmp).drawRect(0f, 0f, bwI.toFloat(), bhI.toFloat(), vignettePaint); vignetteBmp = bmp }\n vignetteBmp?.let { canvas.drawBitmap(it, boxLeft, boxTop, null) }"
-        hv, nv = re.subn(r"if\s*\(cachedVigLeft != boxLeft[\s\S]*?canvas\.drawRect\(boxLeft,\s*boxTop,\s*boxRight,\s*boxBottom,\s*vignettePaint\)", lambda _: new_vig, hv, count=1)
-        assert nv == 1
-        hv = hv.replace("draw3DVehicleCursor(canvas, cx, cy, s)\n        }", "draw3DVehicleCursor(canvas, cx, cy, s)\n            if (!state.standby) { removeCallbacks(framePacer); postDelayed(framePacer, 33L) }\n        }", 1).replace("MotoHUD v5", "MotoHUD v6.0")
-        open(p_hv, "w", encoding="utf-8").write(hv)
-        p_bs = "glasses/src/main/java/com/motohud/glasses/BtServer.kt"
-        bs = open(p_bs, encoding="utf-8").read()
-        if "last_map.json" not in bs:
-          bs = bs.replace("if (!running.compareAndSet(false, true)) return", "if (!running.compareAndSet(false, true)) return\n        Thread { try { val f = java.io.File(context.filesDir, \"last_map.json\"); if (f.exists()) parseMessage(f.readText()) } catch (_: Exception) {} }.start()", 1)
-          bs = bs.replace("private var serverThread: Thread? = null", "private var serverThread: Thread? = null; private var lastDiskMs = 0L", 1)
-          bs = bs.replace("parseMessage(line)", "if (line.contains(\"\\\"type\\\":\\\"map\\\"\") && System.currentTimeMillis() - lastDiskMs > 45000L) { lastDiskMs = System.currentTimeMillis(); Thread { try { java.io.File(context.filesDir, \"last_map.json\").writeText(line) } catch (_: Exception) {} }.start() }\n                parseMessage(line)", 1)
-        if 'optJSONArray("pts")' not in bs.split('"nav" ->')[-1]:
-          bs = bs.replace('bearingDeg = json.optDouble("brg", state.bearingDeg.toDouble()).toFloat()', 'bearingDeg = json.optDouble("brg", state.bearingDeg.toDouble()).toFloat(), routePoints = json.optJSONArray("pts")?.let { a -> val l = ArrayList<RoutePt>(a.length()/2); var k = 0; while (k+1 < a.length()) { l.add(RoutePt(a.getDouble(k), a.getDouble(k+1))); k += 2 }; if (l.isNotEmpty()) l else null } ?: state.routePoints', 1)
-        open(p_bs, "w", encoding="utf-8").write(bs)
-        p_gm = "glasses/src/main/AndroidManifest.xml"
-        gm = open(p_gm, encoding="utf-8").read()
-        if 'hardwareAccelerated="false"' not in gm:
-          gm = gm.replace("<application", '<application android:hardwareAccelerated="false"', 1).replace("<activity", '<activity android:hardwareAccelerated="false"', 1)
-        open(p_gm, "w", encoding="utf-8").write(gm)
-        p_pm = "phone/src/main/AndroidManifest.xml"
-        pm = open(p_pm, encoding="utf-8").read()
-        if "android.permission.WAKE_LOCK" not in pm:
-          pm = re.sub(r"(<manifest[^>]*>)", r'\1\n    <uses-permission android:name="android.permission.WAKE_LOCK" />', pm, count=1)
-        open(p_pm, "w", encoding="utf-8").write(pm)
-        for gp in ("glasses/build.gradle.kts", "phone/build.gradle.kts"):
-          g = open(gp, encoding="utf-8").read()
-          g = re.sub(r"versionCode\s*=\s*\d+", "versionCode = 14", g)
-          g = re.sub(r'versionName\s*=\s*"[^"]*"', 'versionName = "6.0"', g)
-          open(gp, "w", encoding="utf-8").write(g)
-        p_sn = "phone/src/main/java/com/motohud/phone/StreetNetworkFetcher.kt"
-        sn = open(p_sn, encoding="utf-8").read()
-        sn = re.sub(r"(fun\s+fetchNearbyRoads\s*\([^)]*\)\s*:\s*List<RoadPoly>\s*\{)", r"\1\n        if (centerLat != 999.0) return FastOverpassLoader.fetchPool(centerLat, centerLng, radiusMeters)", sn, count=1)
-        sn = re.sub(r"(fun\s+buildLocalGuidancePath\s*\([^)]*\)\s*:\s*List<LatLng>\s*\{)", r"\1\n        if (roads.size >= 0) return ShopeeMapEngine.buildShopeeGuidancePath(userLat, userLng, bearingDeg, stepDistM, maneuver, roads)", sn, count=1)
-        open(p_sn, "w", encoding="utf-8").write(sn)
-        p_hs = "phone/src/main/java/com/motohud/phone/HudService.kt"
-        hs = open(p_hs, encoding="utf-8").read()
-        m_bt = re.search(r"(?:lateinit\s+var|private\s+var|private\s+val|var|val)\s+(\w+)\s*(?::\s*BtClient|\s*=\s*BtClient\()", hs)
-        bt_var = m_bt.group(1) if m_bt else "btClient"
-        anc = 'updateNotification("$finalInst (${distToStep.toInt()}m) • $etaStr")'
-        osrm_call = ""
-        if anc in hs:
-          pos0 = hs.index(anc); fns0 = hs.rfind("fun ", 0, pos0)
-          m_ofn = re.match(r"fun\s+(\w+)\s*\(\s*\w+\s*:\s*Location\s*\)", hs[fns0:pos0])
-          if m_ofn and m_ofn.group(1) != "onLocationChanged":
-            osrm_call = f"else if (currentRoute != null) {{ lastLocation?.let {{ {m_ofn.group(1)}(it) }} }}"
-        hs = re.sub(r"requestLocationUpdates\(\s*LocationManager\.GPS_PROVIDER\s*,\s*\d+L?\s*,\s*[0-9.]+f?\s*,", "requestLocationUpdates(LocationManager.GPS_PROVIDER, 500L, 0f,", hs)
-        hs = hs.replace("createNotificationChannel()", "createNotificationChannel()\n        LinkResolver.appContext = applicationContext; OfflineRoadDb.initAsync(applicationContext)\n        PocketImuEngine.start(applicationContext); mainHandler.postDelayed(liveGyroTurnTicker, 200L)", 1)
-        if "override fun onDestroy()" in hs:
-          hs = hs.replace("override fun onDestroy() {", "override fun onDestroy() {\n        mainHandler.removeCallbacks(liveGyroTurnTicker); ZigZagBenchTest.stop(); PocketImuEngine.stop()", 1)
-        hs = hs.replace(
-          "private var lastKnownBearing: Float = 0f",
-          f"private var lastKnownBearing: Float = 0f; private var lastGpsMs = 0L; private var lastGyroSentBrg = -999f\n"
-          f"    private var ancLat = 0.0; private var ancLng = 0.0; private var sliceLat = 0.0; private var sliceLng = 0.0; private var poolLat = 0.0; private var poolLng = 0.0\n"
-          f"    private var gmPushMs = 0L; private var gmInst = \"\"; private var gmMan = \"\"; private var gmDist = -999.0\n"
-          f"    private val liveGyroTurnTicker = object : Runnable {{\n"
-          f"        override fun run() {{\n"
-          f"            try {{\n"
-          f"                if (!demoRunning && !ZigZagBenchTest.isRunning && {bt_var}.isConnected && PocketImuEngine.hasHeading) {{\n"
-          f"                    val gBrg = PocketImuEngine.fusedBrg\n"
-          f"                    if (ShopeeMapEngine.angDiff(gBrg, lastGyroSentBrg) >= 2.2f && (activeGmaps != null || currentRoute != null)) {{\n"
-          f"                        lastGyroSentBrg = gBrg; lastKnownBearing = gBrg; lastLocation?.bearing = gBrg\n"
-          f"                        if (activeGmaps != null) {{ activeGmaps?.let {{ pushGmapsFrameToGlasses(it, forceWake = false) }} }} {osrm_call}\n"
-          f"                    }}\n"
-          f"                }}\n"
-          f"            }} catch (_: Exception) {{}}\n"
-          f"            mainHandler.postDelayed(this, 200L)\n"
-          f"        }}\n"
-          f"    }}\n"
-          f"    private fun refreshRoadsFast(lat: Double, lng: Double) {{\n"
-          f"        if (lat == 0.0 && lng == 0.0) return\n"
-          f"        if (cachedRoads.isEmpty() || ShopeeMapEngine.fastM(poolLat, poolLng, lat, lng) >= 220.0) {{\n"
-          f"            val off = OfflineRoadDb.queryAround(lat, lng, 850)\n"
-          f"            if (off.isNotEmpty()) {{ cachedRoads = off; poolLat = lat; poolLng = lng; if (!PocketImuEngine.isActivelyTurning() || sliceLat == 0.0) sendRoadNetworkToGlasses(off); return }}\n"
-          f"            maybeRefreshNearbyRoads(lat, lng)\n"
-          f"        }} else if (!PocketImuEngine.isActivelyTurning() && ShopeeMapEngine.fastM(sliceLat, sliceLng, lat, lng) >= 36.0) sendRoadNetworkToGlasses(cachedRoads)\n"
-          f"        else if (ShopeeMapEngine.fastM(sliceLat, sliceLng, lat, lng) >= 135.0) sendRoadNetworkToGlasses(cachedRoads)\n"
-          f"    }}", 1
-        )
-        hs = hs.replace(
-          "private fun handleGmapsTelemetry(gm: GmapsTelemetry) {\n        if (demoRunning) stopDemo()",
-          "private fun handleGmapsTelemetry(gm: GmapsTelemetry) {\n        if (demoRunning) stopDemo()\n        if (ZigZagBenchTest.isRunning) ZigZagBenchTest.stop()\n"
-          "        GraphRouteMatcher.latestInstructionHint = gm.instruction; GraphRouteMatcher.activeFullRoutePoints = currentRoute?.points.orEmpty()\n"
-          "        lastLocation?.let { refreshRoadsFast(it.latitude, it.longitude) }\n"
-          "        val nowP = android.os.SystemClock.elapsedRealtime()\n"
-          "        if (activeGmaps != null && nowP - gmPushMs < 380L && gm.instruction == gmInst && gm.maneuver == gmMan && kotlin.math.abs(gm.stepDistanceM - gmDist) < 1.8) { activeGmaps = gm; return }\n"
-          "        gmPushMs = nowP; gmInst = gm.instruction; gmMan = gm.maneuver; gmDist = gm.stepDistanceM", 1
-        )
-        hs, nl = re.subn(
-          r"override\s+fun\s+onLocationChanged\s*\(\s*(\w+)\s*:\s*Location\s*\)\s*\{",
-          lambda m: (m.group(0) + f"\n        if (ZigZagBenchTest.isRunning) return\n"
-            f"        val nowF = android.os.SystemClock.elapsedRealtime()\n"
-            f"        if ({m.group(1)}.provider == LocationManager.GPS_PROVIDER) lastGpsMs = nowF else if (nowF - lastGpsMs < 8000L) return\n"
-            f"        val accM = if ({m.group(1)}.hasAccuracy()) {m.group(1)}.accuracy else 12f\n"
-            f"        if (accM <= 26f && {m.group(1)}.hasBearing() && {m.group(1)}.hasSpeed() && {m.group(1)}.speed >= 1.25f) {{ PocketImuEngine.fuseGpsCourse({m.group(1)}.bearing, {m.group(1)}.speed, accM); ancLat = {m.group(1)}.latitude; ancLng = {m.group(1)}.longitude }}\n"
-            f"        else {{ val da = ShopeeMapEngine.fastM(ancLat, ancLng, {m.group(1)}.latitude, {m.group(1)}.longitude); if (ancLat == 0.0 && ancLng == 0.0) {{ ancLat = {m.group(1)}.latitude; ancLng = {m.group(1)}.longitude }} else if (da in 3.2..250.0) {{ val es = if ({m.group(1)}.hasSpeed() && {m.group(1)}.speed > 0.8f) {m.group(1)}.speed else 1.6f; PocketImuEngine.fuseGpsCourse(bearingBetween(ancLat, ancLng, {m.group(1)}.latitude, {m.group(1)}.longitude), es, accM); ancLat = {m.group(1)}.latitude; ancLng = {m.group(1)}.longitude }} }}\n"
-            f"        val imuBrg = if (PocketImuEngine.hasHeading) PocketImuEngine.fusedBrg else lastKnownBearing\n"
-            f"        val aligned = ShopeeMapEngine.softAlignPose({m.group(1)}.latitude, {m.group(1)}.longitude, imuBrg, {m.group(1)}.speed, cachedRoads)\n"
-            f"        {m.group(1)}.latitude = aligned.lat; {m.group(1)}.longitude = aligned.lng; lastKnownBearing = aligned.bearingDeg; lastGyroSentBrg = aligned.bearingDeg; {m.group(1)}.bearing = aligned.bearingDeg"),
-          hs, count=1
-        )
-        hs, ns = re.subn(
-          r"(?:private\s+)?fun\s+sendRoadNetworkToGlasses\s*\(\s*(\w+)\s*:\s*List<RoadPoly>\s*\)\s*\{",
-          lambda m: f"private fun sendRoadNetworkToGlasses(rawArg: List<RoadPoly>) {{\n        val uL = lastLocation\n        val {m.group(1)} = if (uL != null) {{ sliceLat = uL.latitude; sliceLng = uL.longitude; ShopeeMapEngine.sliceAlleysForGlasses(uL.latitude, uL.longitude, rawArg) }} else rawArg.take(38)",
-          hs, count=1
-        )
-        assert nl == 1 and ns == 1
-        hs = re.sub(r"((?:private\s+)?fun\s+startDemo\s*\(\s*\)\s*\{)", rf"\1\n        demoRunning = true; ZigZagBenchTest.start({bt_var}, mainHandler) {{ s -> updateNotification(s) }}; if (demoRunning) return", hs, count=1)
-        hs = re.sub(r"((?:private\s+)?fun\s+stopDemo\s*\(\s*\)\s*\{)", r"\1\n        ZigZagBenchTest.stop()", hs, count=1)
-        if has_turn_gate and anc in hs:
-          pos = hs.index(anc); fns = hs.rfind("fun ", 0, pos); seg = hs[fns:pos]
-          mr, ml, mi = re.search(r"val\s+(\w+)\s*=\s*currentRoute\s*\?:\s*return", seg), re.search(r"fun\s+\w+\s*\(\s*(\w+)\s*:\s*Location", seg), re.search(r"(\b\w*[Ss]tep\w*)\s*\+\+", seg)
-          if mr and ml and mi:
-            rv, lv, iv = mr.group(1), ml.group(1), mi.group(1); tail = seg[mi.end():]
-            ms = re.search(r"\n(\s*)(val\s+\w+\s*=\s*" + re.escape(rv) + r"\.steps\[)", tail)
-            if ms:
-              ind = ms.group(1)
-              inj = f"\n{ind}val gateEval = OsrmTurnGate.evaluateAnySteps({rv}.steps, {rv}.points, {lv}.latitude, {lv}.longitude, lastKnownBearing)\n{ind}if (gateEval != null) {iv} = gateEval.stepIndex\n{ind}"
-              tail = re.sub(r"((?:val|var)\s+distToStep\s*(?::\s*Double\s*)?=\s*)([^\n]+)", r"\1gateEval?.remainStepMeters ?: (\2)", tail[:ms.start()] + inj + tail[ms.start(2):], count=1)
-              hs = hs[:fns] + seg[:mi.end()] + tail + hs[pos:]
-        hs = re.sub(r"if \(connected\) \{\s*if \(cachedRoads\.isNotEmpty\(\)\) sendRoadNetworkToGlasses\(cachedRoads\)\s*currentRoute\?\.let \{ sendRoutePointsToGlasses\(it\.points, forceWake = false\) \}\s*activeGmaps\?\.let \{ pushGmapsFrameToGlasses\(it, forceWake = true\) \}\s*\}",
-          "if (connected) { mainHandler.postDelayed({ lastLocation?.let { refreshRoadsFast(it.latitude, it.longitude) }; if (cachedRoads.isNotEmpty()) sendRoadNetworkToGlasses(cachedRoads); currentRoute?.let { sendRoutePointsToGlasses(it.points, forceWake = false) }; activeGmaps?.let { pushGmapsFrameToGlasses(it, forceWake = true) } }, 200L) }", hs, count=1)
-        hs = hs.replace(anc, anc + "\n        refreshRoadsFast(loc.latitude, loc.longitude)").replace('updateNotification("[GMaps] ${gm.instruction} (${gm.stepDistanceM.toInt()}m) • ${gm.etaText}")', 'updateNotification("[GMaps] ${gm.instruction} (${gm.stepDistanceM.toInt()}m) • ${gm.etaText}")\n        refreshRoadsFast(lat, lng)')
-        open(p_hs, "w", encoding="utf-8").write(hs)
-        p_ma = "phone/src/main/java/com/motohud/phone/MainActivity.kt"
-        ma = open(p_ma, encoding="utf-8").read()
-        ma = ma.replace("MotoHUD Rokid v4", "MotoHUD Rokid v6.0 Shopee").replace("HUD V4", "HUD V6.0").replace("HUD v4", "HUD v6.0")
-        assert len(ma) > 20, "MainActivity.kt empty!"
-        open(p_ma, "w", encoding="utf-8").write(ma)
-        PYEOF
+        cat << 'EOF' > glasses/src/main/java/com/motohud/glasses/HudView.kt.tpl
+        package com.motohud.glasses
+        import android.content.Context
+        import android.content.Intent
+        import android.content.IntentFilter
+        import android.graphics.*
+        import android.os.BatteryManager
+        import android.os.SystemClock
+        import android.text.Layout
+        import android.text.StaticLayout
+        import android.text.TextPaint
+        import android.view.View
+        import java.text.SimpleDateFormat
+        import java.util.Date
+        import java.util.Locale
+        import kotlin.math.*
 
-    - name: Cai dat Java 17
-      uses: actions/setup-java@v4
-      with:
-        distribution: 'temurin'
-        java-version: '17'
+        class HudView(context: Context) : View(context) {
+        private var state: HudState = HudBus.current
+        private var targetLat = 0.0; private var targetLng = 0.0; private var targetBrg = 0f
+        private var targetSpeedMps = 0.0; private var lastCoordMs = 0L
+        private var renderLat = 0.0; private var renderLng = 0.0; private var renderBrg = 0f
+        private var camOffX = 0.0; private var camOffY = 0.0
+        private var lastFrameMs = 0L; private var hasRenderPose = false
+        private val framePacer = Runnable { postInvalidateOnAnimation() }
+        private val clockFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+        private var cachedClock = ""; private var lastClockMs = 0L
+        private var cachedGlassesBat = -1; private var lastBatMs = 0L
 
-    - name: Cai dat Gradle 8.7
-      uses: gradle/actions/setup-gradle@v4
-      with:
-        gradle-version: '8.7'
+        private val cBright = Color.rgb(60, 255, 115)
+        private val cWhiteGreen = Color.rgb(210, 255, 225)
+        private val cMid = Color.rgb(0, 195, 75)
+        private val cDimText = Color.rgb(0, 155, 58)
+        private val cRoadMajor = Color.rgb(0, 96, 36)
+        private val cRoadAlley = Color.rgb(0, 76, 28)
+        private val cMapBorder = Color.rgb(0, 70, 26)
+        private val cBarBg = Color.rgb(0, 58, 22)
 
-    - name: Chap nhan Android SDK
-      run: |
-        yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null || true
-        echo "sdk.dir=$ANDROID_HOME" > local.properties
+        private val roadMajorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = cRoadMajor; style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
+        private val roadAlleyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = cRoadAlley; style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
+        private val routeBodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = cBright; style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
+        private val routeCorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = cWhiteGreen; style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
+        private val cursorFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = cBright; style = Paint.Style.FILL }
+        private val cursorStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; style = Paint.Style.STROKE; strokeJoin = Paint.Join.ROUND }
+        private val cursorCorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = cWhiteGreen; style = Paint.Style.FILL }
+        private val arrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = cBright; style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
+        private val boxBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = cMapBorder; style = Paint.Style.STROKE }
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 
-    - name: Dong goi 2 file APK v6.0 Shopee
-      run: |
-        gradle assembleDebug --no-daemon
-        ls -lh phone/build/outputs/apk/debug/*.apk glasses/build/outputs/apk/debug/*.apk
+        private val distPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = cBright; typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD) }
+        private val unitPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = cMid; typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD) }
+        private val instPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = cBright; typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD) }
+        private val spdPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = cBright; typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD) }
+        private val metaPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = cDimText; typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL) }
 
-    - name: Xuat 2 file APK v6.0 Shopee
-      uses: actions/upload-artifact@v4
-      with:
-        name: MotoHUD-Rokid-v6.0-Shopee-APKs
-        if-no-files-found: error
-        path: |
-          phone/build/outputs/apk/debug/*.apk
-          glasses/build/outputs/apk/debug/*.apk
-# === HET FILE V6.0 SHOPEE ===
+        private val majorRoadsPath = Path(); private val alleyRoadsPath = Path()
+        private val routePath = Path(); private val cursorPath = Path(); private val arrowPath = Path()
+        private val tmpRect = RectF()
+
+        {{ROAD_HELPERS}}
+
+        fun updateState(newState: HudState) {
+        val now = SystemClock.elapsedRealtime()
+        if (newState.userLat != 0.0 || newState.userLng != 0.0) {
+        val moved = !hasRenderPose || newState.userLat != targetLat || newState.userLng != targetLng
+        if (moved) {
+        val prevMs = lastCoordMs
+        val stepM = if (!hasRenderPose) 999.0 else hypot((newState.userLng - targetLng) * 111320.0 * cos(Math.toRadians(newState.userLat)), (newState.userLat - targetLat) * 111320.0)
+        val jumpM = if (!hasRenderPose) 999.0 else hypot((newState.userLng - renderLng) * 111320.0 * cos(Math.toRadians(newState.userLat)), (newState.userLat - renderLat) * 111320.0)
+        if (!hasRenderPose || jumpM > 45.0) {
+        renderLat = newState.userLat; renderLng = newState.userLng; renderBrg = newState.bearingDeg
+        camOffX = 0.0; camOffY = 0.0; lastFrameMs = now; hasRenderPose = true
+        }
+        val dtS = if (prevMs > 0L) (now - prevMs) / 1000.0 else 0.0
+        targetSpeedMps = when {
+        newState.speedKmh >= 3 -> (newState.speedKmh / 3.6).coerceAtMost(26.0)
+        stepM in 1.0..30.0 && dtS in 0.12..2.5 -> (stepM / dtS).coerceAtMost(16.0)
+        else -> 0.0
+        }
+        targetLat = newState.userLat; targetLng = newState.userLng; lastCoordMs = now
+        } else if (newState.speedKmh < 2 && now - lastCoordMs > 1500L) {
+        targetSpeedMps = 0.0
+        }
+        targetBrg = newState.bearingDeg
+        }
+        state = newState; postInvalidateOnAnimation()
+        }
+
+        private fun advanceSmoothPose() {
+        val now = SystemClock.elapsedRealtime()
+        if (!hasRenderPose) { renderLat = state.userLat; renderLng = state.userLng; renderBrg = state.bearingDeg; lastFrameMs = now; return }
+        val dt = ((now - lastFrameMs).coerceIn(1L, 100L)) / 1000.0; lastFrameMs = now
+        var bd = (targetBrg - renderBrg) % 360f
+        if (bd > 180f) bd -= 360f; if (bd < -180f) bd += 360f
+        val rotGain = if (abs(bd) > 12f) 16.0 else 11.0
+        renderBrg = ((renderBrg + bd * (1.0 - exp(-dt * rotGain)).toFloat()) + 360f) % 360f
+        val turnBrake = (1.0 - (abs(bd).toDouble() / 18.0)).coerceIn(0.0, 1.0)
+        val sinceC = ((now - lastCoordMs).coerceIn(0L, 450L)) / 1000.0
+        val advM = targetSpeedMps * turnBrake * sinceC
+        val cL = cos(Math.toRadians(targetLat)).coerceAtLeast(0.2); val tr = Math.toRadians(renderBrg.toDouble())
+        val pLa = targetLat + (advM * cos(tr)) / 111320.0; val pLo = targetLng + (advM * sin(tr)) / (111320.0 * cL)
+        val pA = 1.0 - exp(-dt * 14.0); renderLat += (pLa - renderLat) * pA; renderLng += (pLo - renderLng) * pA
+        }
+
+        override fun onDraw(canvas: Canvas) {
+        canvas.drawColor(Color.BLACK)
+        val w = width.toFloat(); val h = height.toFloat()
+        if (state.standby || w <= 10f || h <= 10f) return
+        val s = min(w / 640f, h / 480f).coerceIn(0.65f, 1.85f)
+        val nowMs = SystemClock.elapsedRealtime()
+        if (nowMs - lastClockMs > 4000L || cachedClock.isEmpty()) { cachedClock = clockFmt.format(Date()); lastClockMs = nowMs }
+        if (nowMs - lastBatMs > 20000L || cachedGlassesBat < 0) { cachedGlassesBat = readGlassesBattery(); lastBatMs = nowMs }
+        if (!state.navigating) { drawIdleHud(canvas, w, h, s); return }
+        advanceSmoothPose()
+        drawLeftTurnPanel(canvas, w, h, s)
+        drawRightCleanMap(canvas, w, h, s)
+        removeCallbacks(framePacer); postDelayed(framePacer, 33L)
+        }
+
+        private fun drawIdleHud(canvas: Canvas, w: Float, h: Float, s: Float) {
+        val lx = w * 0.06f; val by = h * 0.84f
+        spdPaint.textSize = 36f * s; canvas.drawText(cachedClock, lx, by - 26f * s, spdPaint)
+        metaPaint.textSize = 18f * s
+        canvas.drawText(if (state.connected) "MotoHUD v6.1 • Sẵn sàng dẫn đường" else "MotoHUD v6.1 • Chờ điện thoại...", lx, by + 4f * s, metaPaint)
+        if (cachedGlassesBat in 0..100) canvas.drawText("Pin $cachedGlassesBat%", w * 0.78f, by + 4f * s, metaPaint)
+        }
+
+        private fun drawLeftTurnPanel(canvas: Canvas, w: Float, h: Float, s: Float) {
+        val padL = w * 0.045f; val panelRight = w * 0.465f
+        val panelW = (panelRight - padL).coerceAtLeast(120f)
+        val topY = h * 0.56f
+        val iconSize = 40f * s
+        drawManeuverIcon(canvas, state.maneuver, padL + iconSize * 0.5f, topY + iconSize * 0.45f, iconSize, s)
+        val distM = state.stepDistanceMeters.coerceAtLeast(0.0)
+        val (numStr, unitStr) = if (distM >= 1000.0) Pair(String.format(Locale.US, "%.1f", distM / 1000.0), "km")
+        else Pair((if (distM > 35.0) ((distM / 5.0).toInt() * 5) else distM.toInt()).toString(), "m")
+        distPaint.textSize = 42f * s; unitPaint.textSize = 20f * s
+        val numX = padL + iconSize + 10f * s; val numY = topY + 36f * s
+        canvas.drawText(numStr, numX, numY, distPaint)
+        canvas.drawText(unitStr, numX + distPaint.measureText(numStr) + 6f * s, numY - 2f * s, unitPaint)
+
+        val barTop = topY + 48f * s; val barH = 5.5f * s
+        tmpRect.set(padL, barTop, panelRight, barTop + barH)
+        fillPaint.color = cBarBg; canvas.drawRoundRect(tmpRect, barH * 0.5f, barH * 0.5f, fillPaint)
+        val prog = (1.0 - (distM / 160.0).coerceIn(0.0, 1.0)).toFloat().coerceIn(0.08f, 1f)
+        tmpRect.set(padL, barTop, padL + panelW * prog, barTop + barH)
+        fillPaint.color = cBright; canvas.drawRoundRect(tmpRect, barH * 0.5f, barH * 0.5f, fillPaint)
+
+        val rawInst = state.{{FIELD_INST}}.trim().ifBlank { state.{{FIELD_ROAD}}.trim().ifBlank { "Đi thẳng theo lộ trình" } }
+        drawWrappedInstruction(canvas, rawInst, padL, barTop + 14f * s, panelW.toInt(), s)
+
+        val footY = h * 0.915f
+        spdPaint.textSize = 30f * s
+        val spdStr = "${state.speedKmh}"
+        canvas.drawText(spdStr, padL, footY, spdPaint)
+        val spdW = spdPaint.measureText(spdStr)
+        unitPaint.textSize = 15f * s; canvas.drawText("km/h", padL + spdW + 4f * s, footY - 1f * s, unitPaint)
+        metaPaint.textSize = 15.5f * s
+        val etaClean = state.{{FIELD_ETA}}.trim().take(14)
+        val batStr = if (cachedGlassesBat in 0..100) " • $cachedGlassesBat%" else ""
+        val rightMeta = buildString {
+        if (etaClean.isNotBlank() && etaClean != "--:--") append(etaClean).append(" • ")
+        append(cachedClock).append(batStr)
+        }
+        val metaX = (padL + spdW + 46f * s).coerceAtMost(panelRight - metaPaint.measureText(rightMeta))
+        canvas.drawText(rightMeta, max(padL + spdW + 42f * s, metaX), footY - 1f * s, metaPaint)
+        }
+
+        @Suppress("DEPRECATION")
+        private fun drawWrappedInstruction(canvas: Canvas, text: String, x: Float, y: Float, maxW: Int, s: Float) {
+        val cl = text.replace(Regex("""\s+"""), " ").trim()
+        var chosen: StaticLayout? = null
+        for (sp in intArrayOf(21, 19, 17, 15)) {
+        instPaint.textSize = sp * s
+        val lay = StaticLayout(cl, instPaint, maxW.coerceAtLeast(80), Layout.Alignment.ALIGN_NORMAL, 1.08f, 0f, false)
+        chosen = lay; if (lay.lineCount <= 2) break
+        }
+        val lay = chosen ?: return
+        canvas.save(); canvas.translate(x, y)
+        val mh = lay.getLineBottom(min(1, lay.lineCount - 1)).toFloat()
+        canvas.clipRect(0f, 0f, maxW.toFloat(), mh + 4f * s)
+        lay.draw(canvas); canvas.restore()
+        }
+
+        private fun drawRightCleanMap(canvas: Canvas, w: Float, h: Float, s: Float) {
+        val boxLeft = w * 0.49f; val boxRight = w * 0.965f
+        val boxTop = h * 0.36f; val boxBottom = h * 0.93f
+        val boxW = boxRight - boxLeft; val boxH = boxBottom - boxTop
+        if (boxW < 40f || boxH < 40f) return
+        val cx = boxLeft + boxW * 0.50f; val cy = boxTop + boxH * 0.78f
+        val pxPerM = boxW / 112f
+
+        val hasCoords = renderLat != 0.0 || renderLng != 0.0
+        val cosLat = cos(Math.toRadians(if (hasCoords) renderLat else 10.8)).coerceAtLeast(0.2)
+        val rad = Math.toRadians(renderBrg.toDouble()); val sinB = sin(rad); val cosB = cos(rad)
+        fun toRiderRaw(lat: Double, lng: Double): Pair<Double, Double> {
+        val dN = (lat - renderLat) * 111320.0; val dE = (lng - renderLng) * 111320.0 * cosLat
+        return Pair(dE * cosB - dN * sinB, dE * sinB + dN * cosB)
+        }
+
+        val rawRouteLocal = ArrayList<Pair<Double, Double>>(state.routePoints.size)
+        if (hasCoords && state.routePoints.size >= 2) {
+        for (rp in state.routePoints) rawRouteLocal.add(toRiderRaw(rp.lat, rp.lng))
+        }
+
+        var snapFound = false; var targetOffX = 0.0; var targetOffY = 0.0; var snapSegIdx = 0
+        if (rawRouteLocal.size >= 2) {
+        var bestSc = Double.MAX_VALUE; var bestRawD = Double.MAX_VALUE
+        for (i in 0 until rawRouteLocal.size - 1) {
+        val a = rawRouteLocal[i]; val b = rawRouteLocal[i + 1]
+        val vx = b.first - a.first; val vy = b.second - a.second
+        val l2 = vx * vx + vy * vy; if (l2 < 0.04) continue
+        val t = ((-a.first * vx - a.second * vy) / l2).coerceIn(0.0, 1.0)
+        val qx = a.first + t * vx; val qy = a.second + t * vy
+        val d = hypot(qx, qy)
+        val segH = abs(Math.toDegrees(atan2(vx, vy)))
+        val pen = if (segH > 95.0) 35.0 else segH * 0.08
+        if (d + pen < bestSc) { bestSc = d + pen; bestRawD = d; targetOffX = qx; targetOffY = qy; snapSegIdx = i }
+        }
+        if (bestRawD <= 24.0) snapFound = true
+        } else if (hasCoords && state.roads.isNotEmpty()) {
+        var bestSc = Double.MAX_VALUE
+        for (rd in state.roads) {
+        val n = rSize(rd)
+        for (i in 0 until n - 1) {
+        val a = toRiderRaw(rLat(rd, i), rLng(rd, i)); val b = toRiderRaw(rLat(rd, i + 1), rLng(rd, i + 1))
+        val vx = b.first - a.first; val vy = b.second - a.second
+        val l2 = vx * vx + vy * vy; if (l2 < 0.25) continue
+        val t = ((-a.first * vx - a.second * vy) / l2).coerceIn(0.0, 1.0)
+        val qx = a.first + t * vx; val qy = a.second + t * vy
+        val d = hypot(qx, qy); if (d > 16.0) continue
+        val segA = abs(Math.toDegrees(atan2(vx, abs(vy).coerceAtLeast(0.01))))
+        if (segA > 45.0) continue
+        if (d + segA * 0.25 < bestSc) { bestSc = d + segA * 0.25; targetOffX = qx; targetOffY = qy; snapFound = true }
+        }
+        }
+        }
+        if (snapFound) { camOffX = targetOffX; camOffY = targetOffY } else { camOffX *= 0.85; camOffY *= 0.85 }
+
+        fun projectLocked(rxRaw: Double, ryRaw: Double): Pair<Float, Float> {
+        val xM = rxRaw - camOffX; val yM = ryRaw - camOffY
+        val persp = (1.0 - (yM / 420.0)).coerceIn(0.76, 1.06)
+        return Pair(cx + (xM * pxPerM * persp).toFloat(), cy - (yM * pxPerM * 0.94).toFloat())
+        }
+
+        canvas.save()
+        tmpRect.set(boxLeft, boxTop, boxRight, boxBottom); canvas.clipRect(tmpRect)
+
+        if (hasCoords && state.roads.isNotEmpty()) {
+        majorRoadsPath.rewind(); alleyRoadsPath.rewind()
+        for (rd in state.roads) {
+        val n = rSize(rd); if (n < 2) continue
+        val tp = if (rName(rd).isNotBlank()) majorRoadsPath else alleyRoadsPath
+        val p0 = toRiderRaw(rLat(rd, 0), rLng(rd, 0)); val s0 = projectLocked(p0.first, p0.second)
+        tp.moveTo(s0.first, s0.second)
+        for (i in 1 until n) {
+        val pi = toRiderRaw(rLat(rd, i), rLng(rd, i)); val si = projectLocked(pi.first, pi.second)
+        tp.lineTo(si.first, si.second)
+        }
+        }
+        roadAlleyPaint.strokeWidth = 5.4f * s; roadMajorPaint.strokeWidth = 7.4f * s
+        if (!alleyRoadsPath.isEmpty) canvas.drawPath(alleyRoadsPath, roadAlleyPaint)
+        if (!majorRoadsPath.isEmpty) canvas.drawPath(majorRoadsPath, roadMajorPaint)
+        }
+
+        routePath.rewind()
+        val fwdPts = ArrayList<Pair<Float, Float>>(24)
+        if (rawRouteLocal.size >= 2 && snapFound) {
+        fwdPts.add(Pair(cx, cy))
+        for (j in (snapSegIdx + 1) until rawRouteLocal.size) {
+        val rj = rawRouteLocal[j]
+        if (hypot(rj.first - camOffX, rj.second - camOffY) < 0.8) continue
+        fwdPts.add(projectLocked(rj.first, rj.second))
+        }
+        }
+        if (fwdPts.size < 2) {
+        val dM = (if (state.stepDistanceMeters > 3.0) state.stepDistanceMeters else 75.0).coerceIn(8.0, 95.0)
+        fwd
