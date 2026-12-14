@@ -595,25 +595,32 @@ jobs:
         new_upd = """    fun updateState(newState: HudState) {
                 val now = SystemClock.elapsedRealtime()
                 if (newState.userLat != 0.0 || newState.userLng != 0.0) {
-                    val jumpM = if (!hasRenderPose) 999.0 else hypot(
-                        (newState.userLng - renderLng) * 111320.0 * cos(Math.toRadians(newState.userLat)),
-                        (newState.userLat - renderLat) * 111320.0
-                    )
-                    if (!hasRenderPose || jumpM > 65.0) {
-                        renderLat = newState.userLat
-                        renderLng = newState.userLng
-                        renderBrg = newState.bearingDeg
-                        hasRenderPose = true
+                    val poseChanged = !hasRenderPose ||
+                        newState.userLat != targetLat ||
+                        newState.userLng != targetLng ||
+                        newState.bearingDeg != targetBrg ||
+                        newState.speedKmh != state.speedKmh
+                    if (poseChanged) {
+                        val jumpM = if (!hasRenderPose) 999.0 else hypot(
+                            (newState.userLng - renderLng) * 111320.0 * cos(Math.toRadians(newState.userLat)),
+                            (newState.userLat - renderLat) * 111320.0
+                        )
+                        if (!hasRenderPose || jumpM > 65.0) {
+                            renderLat = newState.userLat
+                            renderLng = newState.userLng
+                            renderBrg = newState.bearingDeg
+                            lastFrameMs = now
+                            hasRenderPose = true
+                        }
+                        targetLat = newState.userLat
+                        targetLng = newState.userLng
+                        targetBrg = newState.bearingDeg
+                        targetSpeedMps = if (newState.speedKmh >= 3) (newState.speedKmh / 3.6).coerceAtMost(32.0) else 0.0
+                        lastPktMs = now
                     }
-                    targetLat = newState.userLat
-                    targetLng = newState.userLng
-                    targetBrg = newState.bearingDeg
-                    targetSpeedMps = if (newState.speedKmh >= 3) (newState.speedKmh / 3.6).coerceAtMost(32.0) else 0.0
-                    lastPktMs = now
                 }
                 state = newState
-                removeCallbacks(framePacer)
-                postInvalidate()
+                postInvalidateOnAnimation()
             }
             private fun advanceSmoothPose() {
                 val now = SystemClock.elapsedRealtime()
@@ -639,7 +646,11 @@ jobs:
             }"""
         assert old_upd in hv
         hv = hv.replace(old_upd, new_upd, 1)
-        hv = hv.replace("if (state.navigating && hasCoords && (state.roads.isNotEmpty() || state.routePoints.size >= 2)) {", "if (state.navigating) {\n            advanceSmoothPose()")
+        hv = re.sub(
+          r"val hasCoords =[^\n]*\n\s*if \(state\.navigating && hasCoords[^\n]*\{",
+          "if (state.navigating) {\n            advanceSmoothPose()",
+          hv, count=1
+        )
         hv = hv.replace("cos(Math.toRadians(state.userLat))", "cos(Math.toRadians(renderLat))")
         hv = hv.replace("Math.toRadians(state.bearingDeg.toDouble())", "Math.toRadians(renderBrg.toDouble())")
         hv = hv.replace("(lat - state.userLat)", "(lat - renderLat)")
@@ -681,7 +692,7 @@ jobs:
         assert n_vig == 1
         hv = hv.replace(
           "draw3DVehicleCursor(canvas, cx, cy, s)\n        }",
-          "draw3DVehicleCursor(canvas, cx, cy, s)\n            if (!state.standby) postDelayed(framePacer, 33L)\n        }",
+          "draw3DVehicleCursor(canvas, cx, cy, s)\n            if (!state.standby) {\n                removeCallbacks(framePacer)\n                postDelayed(framePacer, 33L)\n            }\n        }",
           1
         )
         hv = hv.replace("MotoHUD v5", "MotoHUD v5.4")
@@ -689,7 +700,8 @@ jobs:
 
         p_eng = "phone/src/main/java/com/motohud/phone/TurboOfflineEngine.kt"
         eng = open(p_eng, encoding="utf-8").read()
-        snap_fn = """    data class SnappedCamera(val lat: Double, val lng: Double, val bearingDeg: Float)
+        snap_fn = """object GraphRouteMatcher {
+            data class SnappedCamera(val lat: Double, val lng: Double, val bearingDeg: Float)
             fun snapCameraToRoad(
                 rawLat: Double,
                 rawLng: Double,
@@ -710,8 +722,9 @@ jobs:
                         if (qd > 20.0) continue
                         val fb = brg(pts[i].lat, pts[i].lng, pts[i + 1].lat, pts[i + 1].lng)
                         val rb = (fb + 180f) % 360f
-                        val df = angDiff(rawBrg, fb); val dr = angDiff(rawBrg, rb)
-                        val ma = minOf(df, dr)
+                        val df: Float = angDiff(rawBrg, fb)
+                        val dr: Float = angDiff(rawBrg, rb)
+                        val ma: Float = if (df <= dr) df else dr
                         if (ma > 44f) continue
                         val sc = qd + ma * 0.30
                         if (sc < bestSc) {
@@ -722,14 +735,13 @@ jobs:
                 }
                 if (!matched) return SnappedCamera(rawLat, rawLng, rawBrg)
                 val lockedBrg = if (speedMps >= 2.0f) {
-                    val d = signedDelta(rawBrg, bestTan)
-                    if (abs(d) <= 22f) ((rawBrg + d * 0.72f) + 360f) % 360f else rawBrg
+                    val d: Float = signedDelta(rawBrg, bestTan)
+                    if (kotlin.math.abs(d) <= 22f) ((rawBrg + d * 0.72f) + 360f) % 360f else rawBrg
                 } else rawBrg
                 return SnappedCamera(bestLat, bestLng, lockedBrg)
-            }
-            private fun fastM"""
-        assert "    private fun fastM" in eng
-        eng = eng.replace("    private fun fastM", snap_fn, 1)
+            }"""
+        assert "object GraphRouteMatcher {" in eng
+        eng = eng.replace("object GraphRouteMatcher {", snap_fn, 1)
         open(p_eng, "w", encoding="utf-8").write(eng)
 
         p_bs = "glasses/src/main/java/com/motohud/glasses/BtServer.kt"
@@ -787,17 +799,18 @@ jobs:
         hs = hs.replace(
           "private var lastKnownBearing: Float = 0f",
           "private var lastKnownBearing: Float = 0f\n"
+          "    private var rawSmoothedBrg: Float = 0f\n"
           "    private var hasInitBrg = false; private var lastGpsMs = 0L\n"
           "    private var ancLat = 0.0; private var ancLng = 0.0\n"
           "    private var sliceLat = 0.0; private var sliceLng = 0.0\n"
           "    private var poolLat = 0.0; private var poolLng = 0.0\n"
           "    private var gmPushMs = 0L; private var gmInst = \"\"; private var gmMan = \"\"; private var gmDist = -999.0\n"
           "    private fun smoothBrg(raw: Float) {\n"
-          "        var d = (raw - lastKnownBearing) % 360f; if (d > 180f) d -= 360f; if (d < -180f) d += 360f\n"
-          "        if (!hasInitBrg) { lastKnownBearing = raw; hasInitBrg = true }\n"
+          "        var d = (raw - rawSmoothedBrg) % 360f; if (d > 180f) d -= 360f; if (d < -180f) d += 360f\n"
+          "        if (!hasInitBrg) { rawSmoothedBrg = raw; lastKnownBearing = raw; hasInitBrg = true }\n"
           "        else if (kotlin.math.abs(d) >= 1.6f) {\n"
           "            val a = if (kotlin.math.abs(d) >= 18f) 0.88f else 0.52f\n"
-          "            lastKnownBearing = ((lastKnownBearing + d * a) + 360f) % 360f\n"
+          "            rawSmoothedBrg = ((rawSmoothedBrg + d * a) + 360f) % 360f\n"
           "        }\n"
           "    }\n"
           "    private fun refreshRoadsFast(lat: Double, lng: Double) {\n"
@@ -836,7 +849,7 @@ jobs:
             f"            if (ancLat == 0.0 && ancLng == 0.0) {{ ancLat = {m.group(1)}.latitude; ancLng = {m.group(1)}.longitude }}\n"
             f"            else if (da in 5.5..250.0) {{ smoothBrg(bearingBetween(ancLat, ancLng, {m.group(1)}.latitude, {m.group(1)}.longitude)); ancLat = {m.group(1)}.latitude; ancLng = {m.group(1)}.longitude }}\n"
             f"        }}\n"
-            f"        val snap = GraphRouteMatcher.snapCameraToRoad({m.group(1)}.latitude, {m.group(1)}.longitude, lastKnownBearing, {m.group(1)}.speed, cachedRoads)\n"
+            f"        val snap = GraphRouteMatcher.snapCameraToRoad({m.group(1)}.latitude, {m.group(1)}.longitude, rawSmoothedBrg, {m.group(1)}.speed, cachedRoads)\n"
             f"        {m.group(1)}.latitude = snap.lat; {m.group(1)}.longitude = snap.lng\n"
             f"        lastKnownBearing = snap.bearingDeg; {m.group(1)}.bearing = snap.bearingDeg"
           ), hs, count=1
