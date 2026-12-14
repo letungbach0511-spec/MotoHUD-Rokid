@@ -724,4 +724,416 @@ object GraphRouteMatcher {
     val minW = (targetM - 22.0).coerceAtLeast(0.0)
     val maxW = targetM + 24.0
     val ideal = idealAngle(man)
-    val pLa = 
+    val pLa = 16.0 / 111320.0
+    val pLo = 16.0 / (111320.0 * cosLat)
+    var bestSc = Double.MAX_VALUE; var bestK = -1; var bestB: List<LatLng>? = null
+
+    for (k in 1 until traced.size) {
+      val tv = traced[k]
+      val nearLockedApex = hasLock && fastM(tv.pt.lat, tv.pt.lng, lockedBranchLat, lockedBranchLng) <= 14.0 &&
+        tv.dM in 2.0..215.0 && abs(tv.dM - targetM) <= 38.0
+      if (!nearLockedApex && (tv.dM < minW || tv.dM > maxW)) continue
+
+      for (r in pool.indices) {
+        if (r == tv.rIdx) continue
+        if (tv.pt.lat < ix.mnLa[r] - pLa || tv.pt.lat > ix.mxLa[r] + pLa ||
+          tv.pt.lng < ix.mnLo[r] - pLo || tv.pt.lng > ix.mxLo[r] + pLo) continue
+        val rp = pool[r].pts
+        if (rp.size < 2) continue
+        val nMatch = matchName(ix.norms[r], tNorm)
+        for (v in rp.indices) {
+          val dj = fastM(tv.pt.lat, tv.pt.lng, rp[v].lat, rp[v].lng)
+          if (dj > 15.0) continue
+          for (df in listOf(true, false)) {
+            val bt = traceBranch(rp, v, df, 90.0)
+            if (bt.size < 2) continue
+            val lp = bt[minOf(2, bt.size - 1)]
+            val st = signedDelta(tv.brg, brg(bt[0].lat, bt[0].lng, lp.lat, lp.lng))
+            val ok = when (man) {
+              "left", "sharp left" -> st in -165f..(if (nMatch) -10f else -24f)
+              "right", "sharp right" -> st in (if (nMatch) 10f else 24f)..165f
+              "slight left" -> st in -115f..-8f
+              "slight right" -> st in 8f..115f
+              "uturn" -> abs(st) >= 120f
+              else -> abs(st) <= 42f
+            }
+            if (!ok) continue
+            val lockBonus = if (hasLock && fastM(bt[0].lat, bt[0].lng, lockedBranchLat, lockedBranchLng) <= 12.0) -75.0 else 0.0
+            val sc = abs(tv.dM - targetM) * 1.25 + abs(st - ideal) * 0.45 + dj * 0.9 +
+              (if (nMatch) -125.0 else 0.0) + lockBonus
+            if (sc < bestSc) {
+              bestSc = sc; bestK = k; bestB = bt
+            }
+          }
+        }
+      }
+    }
+    return if (bestK >= 1 && bestB != null) Pair(bestK, bestB!!) else null
+  }
+
+  private fun traceBranch(pts: List<LatLng>, sIdx: Int, fwd: Boolean, maxM: Double): List<LatLng> {
+    val out = ArrayList<LatLng>(16)
+    var pv = pts[sIdx]; out.add(pv); var acc = 0.0
+    var i = if (fwd) sIdx + 1 else sIdx - 1
+    while (i in pts.indices && acc < maxM) {
+      val nx = pts[i]
+      val d = fastM(pv.lat, pv.lng, nx.lat, nx.lng)
+      if (d > 0.5) {
+        if (acc + d >= maxM) {
+          val r = ((maxM - acc) / d).coerceIn(0.0, 1.0)
+          out.add(LatLng(pv.lat + (nx.lat - pv.lat) * r, pv.lng + (nx.lng - pv.lng) * r))
+          break
+        }
+        out.add(nx); acc += d; pv = nx
+      }
+      i += if (fwd) 1 else -1
+    }
+    return out
+  }
+
+  private fun trySliceFull(uLat: Double, uLng: Double, brgDeg: Float): List<LatLng>? {
+    val pts = activeFullRoutePoints
+    if (pts.size < 2) return null
+    val cosLat = cos(Math.toRadians(uLat)).coerceAtLeast(0.2)
+    var bI = -1; var bPt = LatLng(uLat, uLng); var bSc = Double.MAX_VALUE
+    for (i in 0 until pts.size - 1) {
+      val (qp, qd) = projSeg(uLat, uLng, pts[i], pts[i + 1], cosLat)
+      if (qd > 40.0) continue
+      val ad = angDiff(brgDeg, brg(pts[i].lat, pts[i].lng, pts[i + 1].lat, pts[i + 1].lng))
+      if (ad > 70f) continue
+      val sc = qd + ad * 0.30
+      if (sc < bSc) { bSc = sc; bI = i; bPt = qp }
+    }
+    if (bI < 0) return null
+    val sl = ArrayList<LatLng>(40).apply { add(pts[bI]); addDist(this, bPt) }
+    var acc = 0.0; var pv = bPt
+    for (k in (bI + 1) until pts.size) {
+      val d = fastM(pv.lat, pv.lng, pts[k].lat, pts[k].lng)
+      if (d > 0.5) {
+        addDist(sl, pts[k]); acc += d; pv = pts[k]
+        if (acc >= 225.0) break
+      }
+    }
+    return if (sl.size >= 2) sl else null
+  }
+
+  private fun fallbackVec(uLat: Double, uLng: Double, brgDeg: Float, stepM: Double, man: String, cosLat: Double): List<LatLng> {
+    val out = ArrayList<LatLng>(3).apply { add(LatLng(uLat, uLng)) }
+    val rd = Math.toRadians(brgDeg.toDouble())
+    val dA = (if (stepM > 5.0) stepM else 135.0).coerceIn(42.0, 155.0)
+    val mLa = uLat + (dA * cos(rd)) / 111320.0
+    val mLo = uLng + (dA * sin(rd)) / (111320.0 * cosLat)
+    out.add(LatLng(mLa, mLo))
+    val td = idealAngle(man)
+    if (td != 0f && stepM <= 175.0) {
+      val tr = Math.toRadians(((brgDeg + td + 360f) % 360f).toDouble())
+      out.add(LatLng(mLa + (48.0 * cos(tr)) / 111320.0, mLo + (48.0 * sin(tr)) / (111320.0 * cosLat)))
+    }
+    return out
+  }
+
+  private fun idealAngle(man: String): Float = when (man) {
+    "left" -> -88f; "sharp left" -> -115f; "slight left" -> -42f
+    "right" -> 88f; "sharp right" -> 115f; "slight right" -> 42f; "uturn" -> -172f; else -> 0f
+  }
+
+  fun projSeg(uLa: Double, uLo: Double, a: LatLng, b: LatLng, cosLat: Double): Pair<LatLng, Double> {
+    val ax = (a.lng - uLo) * 111320.0 * cosLat; val ay = (a.lat - uLa) * 111320.0
+    val vx = (b.lng - uLo) * 111320.0 * cosLat - ax; val vy = (b.lat - uLa) * 111320.0 - ay
+    val l2 = vx * vx + vy * vy
+    val t = if (l2 > 0.01) ((-ax * vx - ay * vy) / l2).coerceIn(0.0, 1.0) else 0.0
+    return Pair(LatLng(a.lat + t * (b.lat - a.lat), a.lng + t * (b.lng - a.lng)), hypot(ax + t * vx, ay + t * vy))
+  }
+
+  private fun extractTarget(inst: String): String {
+    if (inst.isBlank()) return ""
+    val cl = inst.lines().firstOrNull().orEmpty().trim()
+    val raw = (TARGET_RE.find(cl)?.groupValues?.getOrNull(1) ?: cl).substringBefore("(").substringBefore("•").trim()
+    return normVn(raw)
+  }
+
+  private fun matchName(rN: String, tN: String): Boolean {
+    if (rN.length < 3 || tN.length < 3) return false
+    if (rN == tN) return true
+    val ta = ALLEY_RE.find(tN)?.value
+    if (ta != null) return rN.startsWith(ta)
+    if (ALLEY_RE.containsMatchIn(rN)) return false
+    return rN.contains(tN) || tN.contains(rN)
+  }
+
+  private fun normVn(s: String): String {
+    if (s.isBlank()) return ""
+    val nfd = Normalizer.normalize(s.lowercase().replace('đ', 'd'), Normalizer.Form.NFD)
+    val st = SP_RE.replace(NON_ALNUM.replace(DIAC_RE.replace(nfd, ""), " "), " ").trim()
+    for (p in listOf("duong ", "pho ", "quoc lo ", "tinh lo ")) {
+      if (st.startsWith(p) && !st.startsWith("duong so ")) return st.removePrefix(p).trim()
+    }
+    return st
+  }
+
+  private fun addDist(l: MutableList<LatLng>, p: LatLng) {
+    if (l.isEmpty() || fastM(l.last().lat, l.last().lng, p.lat, p.lng) > 0.6) l.add(p)
+  }
+
+  fun fastM(a1: Double, o1: Double, a2: Double, o2: Double): Double =
+    hypot((o2 - o1) * 111320.0 * cos(Math.toRadians((a1 + a2) * 0.5)), (a2 - a1) * 111320.0)
+
+  fun brg(a1: Double, o1: Double, a2: Double, o2: Double): Float {
+    val p1 = Math.toRadians(a1); val p2 = Math.toRadians(a2); val dl = Math.toRadians(o2 - o1)
+    return ((Math.toDegrees(atan2(sin(dl) * cos(p2), cos(p1) * sin(p2) - sin(p1) * cos(p2) * cos(dl))) + 360.0) % 360.0).toFloat()
+  }
+
+  fun angDiff(a: Float, b: Float): Float {
+    val d = abs(a - b) % 360f
+    return if (d > 180f) 360f - d else d
+  }
+
+  fun signedDelta(f: Float, t: Float): Float {
+    var d = (t - f) % 360f
+    if (d > 180f) d -= 360f
+    if (d < -180f) d += 360f
+    return d
+  }
+}
+
+object OsrmTurnGate {
+
+  data class StepEval(val stepIndex: Int, val remainStepMeters: Double)
+
+  @Volatile private var activeRouteHash: Int = 0
+  @Volatile private var lockedStepIdx: Int = 0
+  @Volatile private var lockedUserS: Double = 0.0
+  @Volatile private var minApexDistSeen: Double = 9999.0
+
+  fun reset() {
+    activeRouteHash = 0
+    lockedStepIdx = 0
+    lockedUserS = 0.0
+    minApexDistSeen = 9999.0
+  }
+
+  fun evaluate(
+    apexLats: DoubleArray,
+    apexLngs: DoubleArray,
+    routePts: List<LatLng>,
+    uLat: Double,
+    uLng: Double,
+    uBrg: Float
+  ): StepEval {
+    val nSteps = apexLats.size
+    if (nSteps == 0) return StepEval(0, 0.0)
+    if (routePts.size < 2) {
+      val d = GraphRouteMatcher.fastM(uLat, uLng, apexLats[0], apexLngs[0])
+      return StepEval(0, d)
+    }
+
+    val rHash = ((nSteps * 31 + routePts.size) * 31 + (routePts.first().lat * 1e4).toInt()) * 31 + (routePts.last().lng * 1e4).toInt()
+    if (rHash != activeRouteHash) {
+      activeRouteHash = rHash
+      lockedStepIdx = 0
+      lockedUserS = 0.0
+      minApexDistSeen = 9999.0
+    }
+    if (lockedStepIdx !in 0 until nSteps) lockedStepIdx = 0
+
+    val cumS = DoubleArray(routePts.size)
+    for (i in 0 until routePts.size - 1) {
+      cumS[i + 1] = cumS[i] + GraphRouteMatcher.fastM(routePts[i].lat, routePts[i].lng, routePts[i + 1].lat, routePts[i + 1].lng)
+    }
+
+    // Anh xa don dieu moi dinh nga re len chieu dai cung tuyen duong (khong bi nham khi co U-turn!)
+    val apexS = DoubleArray(nSteps)
+    val apexVIdx = IntArray(nSteps)
+    var searchFrom = 0
+    for (k in 0 until nSteps) {
+      var bestI = searchFrom
+      var bestD = Double.MAX_VALUE
+      for (i in searchFrom until routePts.size) {
+        val d = GraphRouteMatcher.fastM(apexLats[k], apexLngs[k], routePts[i].lat, routePts[i].lng)
+        if (d < bestD) {
+          bestD = d
+          bestI = i
+        }
+        if (bestD < 3.0 && d > 25.0) break
+      }
+      apexS[k] = cumS[bestI]
+      apexVIdx[k] = bestI
+      searchFrom = bestI
+    }
+
+    // Tu dong bo qua buoc 0 NEU buoc 0 la diem Xuat phat (depart) tai dau lo trinh (< 5m)
+    if (lockedStepIdx == 0 && nSteps > 1 && apexS[0] < 5.0) {
+      lockedStepIdx = 1
+      minApexDistSeen = 9999.0
+    }
+
+    val cosLat = cos(Math.toRadians(uLat)).coerceAtLeast(0.2)
+    val curTargetS = apexS[lockedStepIdx]
+    var bestUserS = lockedUserS
+    var bestScore = Double.MAX_VALUE
+
+    for (i in 0 until routePts.size - 1) {
+      val segStartS = cumS[i]
+      val segEndS = cumS[i + 1]
+      val segLen = segEndS - segStartS
+      if (segLen < 0.3) continue
+      if (segEndS < lockedUserS - 35.0) continue
+      if (segStartS > curTargetS + 125.0) continue
+
+      val ax = (routePts[i].lng - uLng) * 111320.0 * cosLat
+      val ay = (routePts[i].lat - uLat) * 111320.0
+      val vx = (routePts[i + 1].lng - uLng) * 111320.0 * cosLat - ax
+      val vy = (routePts[i + 1].lat - uLat) * 111320.0 - ay
+      val l2 = vx * vx + vy * vy
+      val t = if (l2 > 0.01) ((-ax * vx - ay * vy) / l2).coerceIn(0.0, 1.0) else 0.0
+      val qd = hypot(ax + t * vx, ay + t * vy)
+      if (qd > 45.0) continue
+
+      val sb = GraphRouteMatcher.brg(routePts[i].lat, routePts[i].lng, routePts[i + 1].lat, routePts[i + 1].lng)
+      val ad = GraphRouteMatcher.angDiff(uBrg, sb)
+      if (ad > 65f) continue
+
+      val sc = qd + ad * 0.36
+      if (sc < bestScore) {
+        bestScore = sc
+        bestUserS = segStartS + t * segLen
+      }
+    }
+
+    if (bestScore < 1e17) {
+      if (bestUserS > lockedUserS - 15.0) {
+        lockedUserS = max(lockedUserS - 6.0, bestUserS)
+      }
+      while (lockedStepIdx < nSteps - 1) {
+        // Chi chuyen sang buoc re ke tiep SAU KHI xe da thuc su vuot qua dinh nga re >= 8.5 met!
+        if (bestUserS >= apexS[lockedStepIdx] + 8.5 ||
+          pastApexGeometricCheck(lockedStepIdx, apexLats, apexLngs, apexVIdx, routePts, uLat, uLng, uBrg, cosLat)
+        ) {
+          lockedStepIdx++
+          minApexDistSeen = 9999.0
+        } else {
+          break
+        }
+      }
+      val remM = (apexS[lockedStepIdx] - bestUserS).coerceAtLeast(0.0)
+      return StepEval(lockedStepIdx, remM)
+    }
+
+    // Neu xe tam thoi lech khoi polyline > 45m, dung Past-Apex Geometric Check truc tiep
+    if (lockedStepIdx < nSteps - 1 &&
+      pastApexGeometricCheck(lockedStepIdx, apexLats, apexLngs, apexVIdx, routePts, uLat, uLng, uBrg, cosLat)
+    ) {
+      lockedStepIdx++
+      minApexDistSeen = 9999.0
+    }
+    val directD = GraphRouteMatcher.fastM(uLat, uLng, apexLats[lockedStepIdx], apexLngs[lockedStepIdx])
+    return StepEval(lockedStepIdx, directD)
+  }
+
+  private fun pastApexGeometricCheck(
+    stepIdx: Int,
+    apexLats: DoubleArray,
+    apexLngs: DoubleArray,
+    apexVIdx: IntArray,
+    routePts: List<LatLng>,
+    uLat: Double,
+    uLng: Double,
+    uBrg: Float,
+    cosLat: Double
+  ): Boolean {
+    val aLa = apexLats[stepIdx]
+    val aLo = apexLngs[stepIdx]
+    val dxE = (uLng - aLo) * 111320.0 * cosLat
+    val dyN = (uLat - aLa) * 111320.0
+    val dApex = hypot(dxE, dyN)
+    if (dApex < minApexDistSeen) minApexDistSeen = dApex
+
+    val vI = apexVIdx[stepIdx]
+    var outPt = routePts[min(vI + 1, routePts.lastIndex)]
+    for (j in (vI + 1) until routePts.size) {
+      if (GraphRouteMatcher.fastM(aLa, aLo, routePts[j].lat, routePts[j].lng) >= 12.0) {
+        outPt = routePts[j]; break
+      }
+    }
+    val outBrg = GraphRouteMatcher.brg(aLa, aLo, outPt.lat, outPt.lng)
+    val outRad = Math.toRadians(outBrg.toDouble())
+
+    var inPt = routePts[max(vI - 1, 0)]
+    for (j in (vI - 1) downTo 0) {
+      if (GraphRouteMatcher.fastM(aLa, aLo, routePts[j].lat, routePts[j].lng) >= 12.0) {
+        inPt = routePts[j]; break
+      }
+    }
+    val inBrg = if (vI > 0) GraphRouteMatcher.brg(inPt.lat, inPt.lng, aLa, aLo) else outBrg
+    val inRad = Math.toRadians(inBrg.toDouble())
+
+    val alongOut = dxE * sin(outRad) + dyN * cos(outRad)
+    val alongIn = dxE * sin(inRad) + dyN * cos(inRad)
+    val angToOut = GraphRouteMatcher.angDiff(uBrg, outBrg)
+
+    if (dApex > 10.0 && alongIn < -5.0 && alongOut < 5.0) return false
+
+    val ontoNewRoad = dApex <= 32.0 && alongOut >= 8.0 && angToOut <= 38f
+    val turnedInBox = dApex <= 12.0 && alongIn >= -2.5 && angToOut <= 28f
+    val recedingPast = minApexDistSeen <= 15.0 && dApex >= minApexDistSeen + 8.0 && alongIn >= 3.0
+    return ontoNewRoad || turnedInBox || recedingPast
+  }
+
+  private var cachedStepCls: Class<*>? = null
+  private var cachedLatLngField: java.lang.reflect.Field? = null
+  private var cachedLatField: java.lang.reflect.Field? = null
+  private var cachedLngField: java.lang.reflect.Field? = null
+  private var cachedIdxField: java.lang.reflect.Field? = null
+
+  fun evaluateAnySteps(
+    steps: List<*>,
+    routePts: List<LatLng>,
+    uLat: Double,
+    uLng: Double,
+    uBrg: Float
+  ): StepEval? {
+    if (steps.isEmpty() || routePts.size < 2) return null
+    val firstObj = steps[0] ?: return null
+    val cls = firstObj.javaClass
+    if (cls !== cachedStepCls) {
+      cachedLatLngField = null; cachedLatField = null; cachedLngField = null; cachedIdxField = null
+      for (f in cls.declaredFields) {
+        f.isAccessible = true
+        val fn = f.name.lowercase()
+        when {
+          f.type == LatLng::class.java && cachedLatLngField == null -> cachedLatLngField = f
+          (f.type == Double::class.javaPrimitiveType || f.type == Double::class.javaObjectType) && fn.contains("lat") -> cachedLatField = f
+          (f.type == Double::class.javaPrimitiveType || f.type == Double::class.javaObjectType) && (fn.contains("lng") || fn.contains("lon")) -> cachedLngField = f
+          (f.type == Int::class.javaPrimitiveType || f.type == Int::class.javaObjectType) && (fn.contains("idx") || fn.contains("index")) -> cachedIdxField = f
+        }
+      }
+      cachedStepCls = cls
+    }
+    val n = steps.size
+    val lats = DoubleArray(n)
+    val lngs = DoubleArray(n)
+    val llF = cachedLatLngField
+    val laF = cachedLatField
+    val loF = cachedLngField
+    val ixF = cachedIdxField
+    for (i in 0 until n) {
+      val st = steps[i] ?: return null
+      when {
+        llF != null -> {
+          val p = llF.get(st) as? LatLng ?: return null
+          lats[i] = p.lat; lngs[i] = p.lng
+        }
+        laF != null && loF != null -> {
+          lats[i] = (laF.get(st) as Number).toDouble()
+          lngs[i] = (loF.get(st) as Number).toDouble()
+        }
+        ixF != null -> {
+          val ptIdx = (ixF.get(st) as Number).toInt().coerceIn(0, routePts.lastIndex)
+          lats[i] = routePts[ptIdx].lat; lngs[i] = routePts[ptIdx].lng
+        }
+        else -> return null
+      }
+    }
+    return evaluate(lats, lngs, routePts, uLat, uLng, uBrg)
+  }
+}
