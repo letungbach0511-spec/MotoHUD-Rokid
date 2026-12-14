@@ -140,6 +140,119 @@ jobs:
         </resources>
         EOF
 
+        cat << 'EOF' > glasses/src/main/java/com/motohud/glasses/HudActivity.kt
+        package com.motohud.glasses
+        import android.Manifest
+        import android.app.Activity
+        import android.content.Intent
+        import android.content.pm.PackageManager
+        import android.graphics.Color
+        import android.graphics.PixelFormat
+        import android.graphics.drawable.ColorDrawable
+        import android.os.Build
+        import android.os.Bundle
+        import android.os.Handler
+        import android.os.Looper
+        import android.view.KeyEvent
+        import android.view.MotionEvent
+        import android.view.View
+        import android.view.ViewGroup
+        import android.view.Window
+        import android.view.WindowManager
+        import android.widget.FrameLayout
+        import androidx.core.content.ContextCompat
+        class HudActivity : Activity() {
+         private lateinit var hudView: HudView
+         private var askedPerms = false
+         private val uiHandler = Handler(Looper.getMainLooper())
+         private val clockTick = object : Runnable {
+          override fun run() {
+           if (!HudBus.current.standby && !HudBus.current.navigating) hudView.invalidate()
+           uiHandler.postDelayed(this, 5000L)
+          }
+         }
+         override fun onCreate(savedInstanceState: Bundle?) {
+          requestWindowFeature(Window.FEATURE_NO_TITLE)
+          super.onCreate(savedInstanceState)
+          window.setFormat(PixelFormat.RGB_565)
+          window.setBackgroundDrawable(ColorDrawable(Color.BLACK))
+          window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND or WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.decorView.isForceDarkAllowed = false
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) { setShowWhenLocked(true); setTurnScreenOn(true) }
+          hudView = HudView(this).apply {
+           setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+           setBackgroundColor(Color.BLACK)
+          }
+          val root = FrameLayout(this).apply {
+           setBackgroundColor(Color.BLACK); foreground = null
+           descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+           addView(hudView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+          }
+          setContentView(root)
+          disableFocusRecursively(window.decorView)
+          hideSystemBars()
+          HudBus.listener = { s -> runOnUiThread { applyStandbyWindowFlags(s.standby); hudView.updateState(s) } }
+          applyStandbyWindowFlags(HudBus.current.standby); hudView.updateState(HudBus.current)
+         }
+         private fun disableFocusRecursively(v: View?) {
+          if (v == null) return
+          v.isFocusable = false; v.isFocusableInTouchMode = false; v.isClickable = false
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) v.defaultFocusHighlightEnabled = false
+          if (v is ViewGroup) {
+           v.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+           for (i in 0 until v.childCount) disableFocusRecursively(v.getChildAt(i))
+          }
+          v.clearFocus()
+         }
+         override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+          if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) { HudBus.toggleStandbyLocal(); return true }
+          return super.onKeyDown(keyCode, event)
+         }
+         override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {
+          if (ev?.action == MotionEvent.ACTION_UP) { HudBus.toggleStandbyLocal(); return true }
+          return super.dispatchTouchEvent(ev)
+         }
+         private fun applyStandbyWindowFlags(standby: Boolean) {
+          val lp = window.attributes; lp.dimAmount = 0f
+          if (standby) {
+           window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); lp.screenBrightness = 0.01f
+          } else {
+           window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+           lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+          }
+          window.attributes = lp
+         }
+         private fun checkAndStartService() {
+          val needed = mutableListOf<String>()
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+           if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) needed.add(Manifest.permission.BLUETOOTH_CONNECT)
+           if (checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED) needed.add(Manifest.permission.BLUETOOTH_SCAN)
+          }
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+           needed.add(Manifest.permission.POST_NOTIFICATIONS)
+          }
+          if (needed.isNotEmpty() && !askedPerms) { askedPerms = true; requestPermissions(needed.toTypedArray(), 200); return }
+          val svc = Intent(this, GlassesBtService::class.java)
+          try { ContextCompat.startForegroundService(this, svc) } catch (_: Exception) { try { startService(svc) } catch (_: Exception) {} }
+         }
+         override fun onResume() {
+          super.onResume()
+          disableFocusRecursively(window.decorView); hideSystemBars(); checkAndStartService()
+          HudBus.listener = { s -> runOnUiThread { applyStandbyWindowFlags(s.standby); hudView.updateState(s) } }
+          applyStandbyWindowFlags(HudBus.current.standby); hudView.updateState(HudBus.current)
+          uiHandler.postDelayed(clockTick, 5000L)
+         }
+         override fun onPause() { super.onPause(); uiHandler.removeCallbacks(clockTick) }
+         override fun onDestroy() { uiHandler.removeCallbacks(clockTick); HudBus.listener = null; super.onDestroy() }
+         @Suppress("DEPRECATION")
+         private fun hideSystemBars() {
+          window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+           or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+           or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_LAYOUT_STABLE)
+         }
+        }
+        EOF
+
         cat << 'EOF' > phone/src/main/java/com/motohud/phone/LinkResolver.kt
         package com.motohud.phone
         import android.content.Context
@@ -476,14 +589,6 @@ jobs:
         hv = hv.replace("draw3DVehicleCursor(canvas, cx, cy, s)\n        }", "draw3DVehicleCursor(canvas, cx, cy, s)\n            if (!state.standby) { removeCallbacks(framePacer); postDelayed(framePacer, 33L) }\n        }", 1).replace("MotoHUD v5", "MotoHUD v5.5")
         open(p_hv, "w", encoding="utf-8").write(hv)
 
-        p_ha = "glasses/src/main/java/com/motohud/glasses/HudActivity.kt"
-        ha = open(p_ha, encoding="utf-8").read().replace("if (!HudBus.current.standby)", "if (!HudBus.current.standby && !HudBus.current.navigating)")
-        if "PixelFormat.RGB_565" not in ha:
-          ha = ha.replace("super.onCreate(savedInstanceState)", "super.onCreate(savedInstanceState)\n        window.setFormat(android.graphics.PixelFormat.RGB_565)\n        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.BLACK))", 1)
-        if "LAYER_TYPE_SOFTWARE" not in ha:
-          ha = ha.replace("HudView(this)", "HudView(this).apply { setLayerType(View.LAYER_TYPE_SOFTWARE, null); setBackgroundColor(android.graphics.Color.BLACK) }", 1)
-        open(p_ha, "w", encoding="utf-8").write(ha)
-
         p_bs = "glasses/src/main/java/com/motohud/glasses/BtServer.kt"
         bs = open(p_bs, encoding="utf-8").read()
         if "last_map.json" not in bs:
@@ -501,15 +606,20 @@ jobs:
         open(p_gm, "w", encoding="utf-8").write(gm)
 
         for gp in ("glasses/build.gradle.kts", "phone/build.gradle.kts"):
-          g = re.sub(r"versionCode\s*=\s*\d+", "versionCode = 12", open(gp, encoding="utf-8").read())
-          open(gp, "w", encoding="utf-8").write(re.sub(r'versionName\s*=\s*"[^"]*"', 'versionName = "5.5"', g))
+          g = open(gp, encoding="utf-8").read()
+          g = re.sub(r"versionCode\s*=\s*\d+", "versionCode = 12", g)
+          g = re.sub(r'versionName\s*=\s*"[^"]*"', 'versionName = "5.5"', g)
+          open(gp, "w", encoding="utf-8").write(g)
 
         p_sn = "phone/src/main/java/com/motohud/phone/StreetNetworkFetcher.kt"
-        sn = re.sub(r"(fun\s+fetchNearbyRoads\s*\([^)]*\)\s*:\s*List<RoadPoly>\s*\{)", r"\1\n        if (centerLat != 999.0) return FastOverpassLoader.fetchPool(centerLat, centerLng, radiusMeters)", open(p_sn, encoding="utf-8").read(), count=1)
-        open(p_sn, "w", encoding="utf-8").write(re.sub(r"(fun\s+buildLocalGuidancePath\s*\([^)]*\)\s*:\s*List<LatLng>\s*\{)", r"\1\n        if (roads.size >= 0) return GraphRouteMatcher.buildGuidancePath(userLat, userLng, bearingDeg, stepDistM, maneuver, roads)", sn, count=1))
+        sn = open(p_sn, encoding="utf-8").read()
+        sn = re.sub(r"(fun\s+fetchNearbyRoads\s*\([^)]*\)\s*:\s*List<RoadPoly>\s*\{)", r"\1\n        if (centerLat != 999.0) return FastOverpassLoader.fetchPool(centerLat, centerLng, radiusMeters)", sn, count=1)
+        sn = re.sub(r"(fun\s+buildLocalGuidancePath\s*\([^)]*\)\s*:\s*List<LatLng>\s*\{)", r"\1\n        if (roads.size >= 0) return GraphRouteMatcher.buildGuidancePath(userLat, userLng, bearingDeg, stepDistM, maneuver, roads)", sn, count=1)
+        open(p_sn, "w", encoding="utf-8").write(sn)
 
         p_hs = "phone/src/main/java/com/motohud/phone/HudService.kt"
-        hs = open(p_hs, encoding="utf-8").read().replace("createNotificationChannel()", "createNotificationChannel()\n        LinkResolver.appContext = applicationContext; OfflineRoadDb.initAsync(applicationContext)", 1)
+        hs = open(p_hs, encoding="utf-8").read()
+        hs = hs.replace("createNotificationChannel()", "createNotificationChannel()\n        LinkResolver.appContext = applicationContext; OfflineRoadDb.initAsync(applicationContext)", 1)
         hs = hs.replace("private var lastKnownBearing: Float = 0f",
           "private var lastKnownBearing: Float = 0f; private var rawSmoothedBrg: Float = 0f; private var lastGpsMs = 0L\n"
           "    private var ancLat = 0.0; private var ancLng = 0.0; private var sliceLat = 0.0; private var sliceLng = 0.0; private var poolLat = 0.0; private var poolLng = 0.0\n"
@@ -559,7 +669,10 @@ jobs:
         open(p_hs, "w", encoding="utf-8").write(hs)
 
         p_ma = "phone/src/main/java/com/motohud/phone/MainActivity.kt"
-        open(p_ma, "w", encoding="utf-8").write(open(p_ma, encoding="utf-8").read().replace("MotoHUD Rokid v4", "MotoHUD Rokid v5.5").replace("HUD V4", "HUD V5.5").replace("HUD v4", "HUD v5.5"))
+        ma = open(p_ma, encoding="utf-8").read()
+        ma = ma.replace("MotoHUD Rokid v4", "MotoHUD Rokid v5.5").replace("HUD V4", "HUD V5.5").replace("HUD v4", "HUD v5.5")
+        assert len(ma) > 20, "MainActivity.kt empty!"
+        open(p_ma, "w", encoding="utf-8").write(ma)
         PYEOF
 
     - name: Cai dat Java 17
