@@ -12,9 +12,9 @@ jobs:
 
       - name: Unpack ZIP if uploaded from phone
         run: |
-          if [ -f "MotoHUD-GMaps-v1.zip" ]; then
-            unzip -oq MotoHUD-GMaps-v1.zip
-          fi
+          for z in MotoHUD-GMaps*.zip; do
+            [ -f "$z" ] && unzip -oq "$z"
+          done
 
       - name: Cache Offline Alley Map MRD1
         uses: actions/cache@v4
